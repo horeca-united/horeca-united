@@ -1,1 +1,11 @@
 project_id = "yyvzqnjumnpotawnrvfw"
+
+# Openbare Bier Quick Scan: de browser stuurt geen inlogtoken mee.
+# Zonder deze regel zet `supabase functions deploy` verify_jwt aan en geeft de scan 401.
+# De functie controleert zelf origin, honeypot, rate limits en (optioneel) Turnstile.
+[functions.huos-beer-intake]
+verify_jwt = false
+
+# Alleen ingelogde klant/staff; de functie verifieert daarnaast zelf eigenaar/rol.
+[functions.huos-mandate-pdf]
+verify_jwt = true
