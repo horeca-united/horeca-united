@@ -174,7 +174,12 @@ function liveApi(){
   async supAdd(m,name,role,scope,via,note){return ok(await client.rpc('huos_mandate_supplier_add',{p_mandate:m,p_name:name,p_role:role,p_scope:scope,p_confirmed_via:via,p_note:note}))},
   async supUpdate(id,name,scope,check,note){return ok(await client.rpc('huos_mandate_supplier_update',{p_supplier:id,p_name:name||null,p_scope:scope||null,p_name_check:check||null,p_note:note}))},
   async supRevoke(id,reason){return ok(await client.rpc('huos_mandate_supplier_revoke',{p_supplier:id,p_reason:reason}))},
-  async reqCreate(sup,channel,scope,note){return ok(await client.rpc('huos_mandate_request_create',{p_supplier:sup,p_channel:channel,p_scope:scope||null,p_note:note||null}))},
+  async reqCreate(sup,channel,scope,note,ps,pe){const a={p_supplier:sup,p_channel:channel,p_scope:scope||null,p_note:note||null};if(ps&&pe){a.p_period_start=ps;a.p_period_end=pe}return ok(await client.rpc('huos_mandate_request_create',a))},
+  async revokeNoticeDone(id,note){return ok(await client.rpc('huos_mandate_revoke_notice_done',{p_request:id,p_note:note||null}))},
+  async mandPeriods(m){return ok(await client.from('huos_mandate_periods').select('period_start,period_end,kind,label').eq('mandate_id',m).order('period_start'))||[]},
+  async mandOverview(){const ms=ok(await client.from('huos_beer_mandates').select('id,lead_id,organization_id,status,consent_text_version,consent_at,signer_name,signer_function,valid_until,authority_checked_at,revoked_at').order('created_at',{ascending:false}).limit(500))||[];const ids=ms.map(m=>m.id);if(!ids.length)return {ms,sups:[],reqs:[],pers:[],sigs:[]};
+   const [sups,reqs,pers,sigs]=await Promise.all([client.from('huos_beer_mandate_suppliers').select('id,mandate_id,supplier_name,role,status,name_check,revoked_at').in('mandate_id',ids),client.from('huos_beer_mandate_requests').select('id,mandate_id,supplier_id,supplier_name,status,sent_at,created_at,period_start,period_end,needs_revoke_notice').in('mandate_id',ids).order('created_at',{ascending:false}),client.from('huos_mandate_periods').select('mandate_id,period_start,period_end,kind,label').in('mandate_id',ids),client.from('huos_mandate_signatures').select('id,mandate_id,kind,signed_at,suppliers,pdf_document_id').in('mandate_id',ids)]);
+   return {ms,sups:sups.data||[],reqs:reqs.error?null:(reqs.data||[]),pers:pers.data||[],sigs:sigs.data||[]}},
   async reqSet(id,status,note,doc){return ok(await client.rpc('huos_mandate_request_set',{p_request:id,p_status:status,p_note:note||null,p_document:doc||null}))},
   async setRole(user,role,scope,values,reason){return ok(await client.rpc('huos_staff_set_role',{p_user:user,p_role:role,p_scope:scope,p_scope_values:values,p_reason:reason}))},
   async revoke(user,reason){return ok(await client.rpc('huos_staff_revoke',{p_user:user,p_reason:reason}))},
@@ -228,7 +233,7 @@ function demoApi(){
   async session(){return {id:me,email:'hui@horecaunited.nl'}},async myRole(){return 'admin'},async myStaffRow(){return {role:'admin',scope:'all',scope_values:[]}},
   async leads(){return L},async transitions(){return T},async submission(id){return subs[id]},
   async notes(l){return notes[l]||[]},async verifications(l){return ver[l]||[]},async mandate(l){return mand[l]||null},async events(l){return ev(l)},
-  async mandSuppliers(m){return msup[m]||[]},async mandRequests(){return []},async mandSignatures(){return []},mandPdf:demoOnly,
+  async mandSuppliers(m){return msup[m]||[]},async mandRequests(){return []},async mandSignatures(){return []},mandPdf:demoOnly,revokeNoticeDone:demoOnly,async mandPeriods(){return []},async mandOverview(){return {ms:[],sups:[],reqs:[],pers:[],sigs:[]}},
   async beerAlerts(){return [{organization_id:'o1',pending:true,changed_at:d(0)}]},
   async beerAllVersions(){return (await this.beerVersions('o1'))},
   async leadOrgLinks(){return []},async linkSuggestions(){return [{lead_id:'l2',organization_id:'o1'}]},
@@ -283,10 +288,10 @@ function renderWho(){
 function render(){
  const nNew=newUploads().length;
  const nReq=(S.requests||[]).filter(r=>r.status==='new').length;
- const tabs=[['leads','Leads'+((S.beerAlerts||[]).length?` <span class="badge">${S.beerAlerts.length} bierscan</span>`:'')],['costs','Kosten'+(nNew?` <span class="badge">${nNew} nieuw</span>`:'')],['requests','Aanvragen'+(nReq?` <span class="badge">${nReq} nieuw</span>`:'')]].concat(S.role==='admin'?[['staff','Medewerkers'],['log','Logboek']]:[]);
+ const tabs=[['leads','Leads'+((S.beerAlerts||[]).length?` <span class="badge">${S.beerAlerts.length} bierscan</span>`:'')],['mand','Machtigingen'+(S.mandTodo?` <span class="badge">${S.mandTodo} actie</span>`:'')],['costs','Kosten'+(nNew?` <span class="badge">${nNew} nieuw</span>`:'')],['requests','Aanvragen'+(nReq?` <span class="badge">${nReq} nieuw</span>`:'')]].concat(S.role==='admin'?[['staff','Medewerkers'],['log','Logboek']]:[]);
  $('#app').innerHTML=`<div class="tabs">${tabs.map(([k,v])=>`<button class="tab ${S.tab===k?'on':''}" data-tab="${k}">${v}</button>`).join('')}</div><div id="view"></div>`;
  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;S.sel=null;render()});
- if(S.tab==='leads')renderLeads();else if(S.tab==='costs')renderCosts();else if(S.tab==='requests')renderRequests();else if(S.tab==='staff')renderStaff();else renderLog();
+ if(S.tab==='leads')renderLeads();else if(S.tab==='mand')renderMandates();else if(S.tab==='costs')renderCosts();else if(S.tab==='requests')renderRequests();else if(S.tab==='staff')renderStaff();else renderLog();
 }
 
 /* ---------- Leads ---------- */
@@ -353,7 +358,7 @@ async function renderDetail(id){
   const a=sub?.answers||{};
   const canEdit=S.role==='reviewer'||S.role==='admin';
   if(!S.orgs)S.orgs=await api.orgs().catch(()=>[])||[];
-  const [msups,mreqs,msigs]=mand?await Promise.all([api.mandSuppliers(mand.id).catch(()=>[]),api.mandRequests(mand.id).catch(()=>[]),api.mandSignatures(mand.id).catch(()=>[])]):[[],[],[]];
+  const [msups,mreqs,msigs,mpers]=mand?await Promise.all([api.mandSuppliers(mand.id).catch(()=>[]),api.mandRequests(mand.id).catch(()=>[]),api.mandSignatures(mand.id).catch(()=>[]),api.mandPeriods(mand.id).catch(()=>[])]):[[],[],[],[]];if(mand)mand._periods=mpers;
   const nexts=S.transitions.filter(t=>t.from_stage===l.stage&&(t.min_role==='reviewer'||S.role==='admin'));
   box.innerHTML=`
   <button class="btn small close" id="dclose">Sluiten</button>
@@ -414,8 +419,59 @@ async function renderDetail(id){
 }
 const MSCOPE={volume:'Afname (volume)',prices:'Prijzen',discounts:'Kortingen',bonuses:'Bonussen',contract_terms:'Contractvoorwaarden'};
 const MROLE={brouwerij:'Brouwerij',drankleverancier:'Drankleverancier',groothandel:'Groothandel',vers:'Versleverancier',energie:'Energie',verzekering:'Verzekering',overig:'Overig'};
-const MREQ={draft:['Concept','c-info'],approved:['Goedgekeurd','c-ok'],sent:['Verstuurd','c-warn'],answered:['Beantwoord','c-ok'],cancelled:['Geannuleerd','c-grey']};
+const MREQ={draft:['Concept','c-info'],approved:['Goedgekeurd','c-ok'],sent:['Verstuurd','c-warn'],answered:['Beantwoord','c-ok'],declined:['Geweigerd','c-bad'],cancelled:['Geannuleerd','c-grey']};
+const isoToday=()=>new Date().toISOString().slice(0,10);const dNL=x=>{const [y,m,d]=String(x||'').slice(0,10).split('-');return d?d+'-'+m+'-'+y:''};
+function reqPeriod(p){const e=p.kind==='current'&&p.period_end>isoToday()?isoToday():p.period_end;return {s:p.period_start,e,label:(p.label?p.label+': ':'')+dNL(p.period_start)+' t/m '+dNL(e)+(p.kind==='current'&&e!==p.period_end?' (tot vandaag)':'')}}
 const MVIA={bierscan:'Bierscan',email:'E-mail',phone:'Telefoon',in_person:'Persoonlijk',portal:'Portaal'};
+
+/* ---------- Machtigingen: overzicht per klant en leverancier ---------- */
+const MST={pending:['Wacht op controle','c-warn'],verified:['Actief','c-ok'],revoked:['Ingetrokken','c-grey'],rejected:['Afgewezen','c-bad']};
+function mandRows(d){const now=new Date(),leadName=id=>((S.leads||[]).find(x=>x.lead_id===id)||{}).company_name||'Lead';
+ const out=[];
+ for(const m of d.ms){const sups=d.sups.filter(x=>x.mandate_id===m.id),reqs=(d.reqs||[]).filter(x=>x.mandate_id===m.id),pers=d.pers.filter(x=>x.mandate_id===m.id).sort((a,b)=>a.period_start.localeCompare(b.period_start)),sigs=d.sigs.filter(x=>x.mandate_id===m.id);
+  const v3=String(m.consent_text_version||'').startsWith('huos-mandate-v3'),exp=m.valid_until&&new Date(m.valid_until)<now,closed=['revoked','rejected'].includes(m.status);
+  const klant=m.organization_id?orgName(m.organization_id):leadName(m.lead_id)+' (lead)',open=m.organization_id?'org:'+m.organization_id:'lead:'+m.lead_id;
+  const base={m,klant,open,v3,exp,per:pers.map(p=>p.label||(dNL(p.period_start)+' t/m '+dNL(p.period_end))).join(' + '),signed:m.signer_name?(dNL(m.consent_at)+' · '+m.signer_name):dNL(m.consent_at)+' · zonder naam'};
+  const list=sups.filter(x=>x.status!=='revoked'||reqs.some(r=>r.supplier_id===x.id&&r.needs_revoke_notice));
+  if(closed&&!list.some(x=>reqs.some(r=>r.supplier_id===x.id&&r.needs_revoke_notice)))continue;
+  if(!list.length){out.push({...base,sup:null,req:null,todo:closed?[]:['Geen leveranciers in machtiging']});continue}
+  for(const x of list){const req=reqs.find(r=>r.supplier_id===x.id)||null,todo=[];
+   if(reqs.some(r=>r.supplier_id===x.id&&r.needs_revoke_notice))todo.push('Intrekking melden aan leverancier');
+   if(x.status!=='revoked'&&!closed){
+    if(exp)todo.push('Verlopen: klant opnieuw laten tekenen');
+    else if(m.status==='pending')todo.push('Bevoegdheid controleren');
+    if(!v3)todo.push('Oude versie: klant laten tekenen (nieuwe machtiging)');
+    if(v3&&!m.organization_id)todo.push('Koppelen aan pilotklant (voor PDF)');
+    if(v3&&sigs.some(g=>(g.suppliers||[]).some(y=>String(y.name).toLowerCase()===x.supplier_name.toLowerCase())&&!g.pdf_document_id))todo.push('PDF ontbreekt');
+    if(x.name_check==='to_verify')todo.push('Naam leverancier controleren');
+    if(d.reqs&&m.status==='verified'&&!exp&&x.name_check==='ok'&&(!req||['answered','declined','cancelled'].includes(req.status))&&!(req&&req.status==='answered'))todo.push('Verzoek opstellen');
+    if(req&&req.status==='draft')todo.push('Verzoek goedkeuren');
+    if(req&&req.status==='approved')todo.push('Verzoek versturen');
+   }
+   out.push({...base,sup:x,req,todo})}}
+ return out}
+async function renderMandates(){const v=$('#view');v.innerHTML='<p class="hint">Machtigingen laden…</p>';
+ try{if(!S.orgs)S.orgs=await api.orgs().catch(()=>[])||[];if(!S.leads)S.leads=await api.leads().catch(()=>[])||[];S.mandOv=await api.mandOverview()}catch(e){v.innerHTML=`<p class="msg err">${esc(errText(e))}</p>`;return}
+ const t=mandRows(S.mandOv).filter(r=>r.todo.length).length;if(t!==S.mandTodo){S.mandTodo=t;render();return}
+ drawMandates()}
+function drawMandates(){const v=$('#view');if(!v)return;const rows=mandRows(S.mandOv||{ms:[],sups:[],reqs:[],pers:[],sigs:[]});
+ const f=S.mandFil||'action',q=(S.mandQ||'').toLowerCase();
+ const show=rows.filter(r=>(f==='all'||(f==='action'&&r.todo.length)||(f==='pending'&&r.m.status==='pending')||(f==='active'&&r.m.status==='verified')||(f==='req'&&r.req&&['draft','approved','sent'].includes(r.req.status)))&&(!q||[r.klant,r.sup&&r.sup.supplier_name].some(x=>String(x||'').toLowerCase().includes(q))));
+ const cnt=k=>rows.filter(r=>k==='action'?r.todo.length:k==='pending'?r.m.status==='pending':k==='active'?r.m.status==='verified':k==='req'?r.req&&['draft','approved','sent'].includes(r.req.status):true).length;
+ v.innerHTML=`<div class="card" style="padding:18px 20px"><h2 style="margin:0 0 4px">Machtigingen</h2><p class="hint">Per klant en leverancier: wat is getekend, welke periode, waar het verzoek staat en wat er nog moet gebeuren. Klik op een regel om de klant te openen.</p>
+  <div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">${[['action','Actie nodig'],['pending','Wacht op controle'],['active','Actief'],['req','Verzoek loopt'],['all','Alles']].map(([k,l])=>`<button class="btn small ${f===k?'primary':''}" data-mf="${k}">${l} (${cnt(k)})</button>`).join('')}<input id="mq" placeholder="Zoek klant of leverancier" value="${esc(S.mandQ||'')}" style="flex:1;min-width:180px"></div>
+  ${S.mandOv&&S.mandOv.reqs===null?'<p class="hint">Verzoeken zijn alleen zichtbaar voor beoordelaars en beheerders.</p>':''}
+  ${show.length?`<table class="t"><thead><tr><th>Klant</th><th>Leverancier</th><th>Machtiging</th><th>Getekend</th><th>Periode</th><th>Verzoek</th><th>Actie nodig</th></tr></thead><tbody>${show.map(r=>`<tr data-open="${esc(r.open)}" style="cursor:pointer">
+   <td><b>${esc(r.klant)}</b></td>
+   <td>${r.sup?esc(r.sup.supplier_name)+(r.sup.status==='revoked'?' <small>(ingetrokken)</small>':''):'—'}</td>
+   <td>${chip(r.exp&&r.m.status!=='revoked'?['Verlopen','c-bad']:MST[r.m.status])} <small>${r.v3?'nieuw':'oud'}${r.m.valid_until?' · t/m '+dNL(r.m.valid_until):''}</small></td>
+   <td><small>${esc(r.signed)}</small></td>
+   <td><small>${esc(r.per||'—')}</small></td>
+   <td>${r.req?chip(MREQ[r.req.status])+(r.req.period_start?'<br><small>'+dNL(r.req.period_start)+' t/m '+dNL(r.req.period_end)+'</small>':''):'<small>—</small>'}</td>
+   <td>${r.todo.length?r.todo.map(x=>`<div class="chip ${/Intrekking|Verlopen|PDF/.test(x)?'c-bad':'c-warn'}" style="margin:2px 0">${esc(x)}</div>`).join(''):'<small>—</small>'}</td></tr>`).join('')}</tbody></table>`:'<p class="hint">Niets gevonden voor dit filter.</p>'}</div>`;
+ v.querySelectorAll('[data-mf]').forEach(b=>b.onclick=()=>{S.mandFil=b.dataset.mf;drawMandates()});
+ const qi=$('#mq');if(qi)qi.oninput=()=>{S.mandQ=qi.value;const pos=qi.selectionStart;drawMandates();const n=$('#mq');if(n){n.focus();n.setSelectionRange(pos,pos)}};
+ v.querySelectorAll('tr[data-open]').forEach(tr=>tr.onclick=()=>{const [k,id]=tr.dataset.open.split(':');if(k==='org'){S.tab='costs';S.costOrg=id;S.costEdit=null}else{S.tab='leads';S.sel=id}render();setTimeout(()=>{const t=k==='org'?$('#orgmand'):$('#detail');if(t)t.scrollIntoView({behavior:'smooth',block:'start'})},500)})}
 function mandSupHtml(mand,sups,reqs,canEdit){
  const live=mand.status==='verified';
  const fol=(mand.followup||[]).length?`<p class="ptwarn">Open punt: <b>${(mand.followup||[]).map(esc).join(', ')}</b> — de klant wist dit niet in de bierscan. Vraag het na en voeg de leverancier hieronder toe.</p>`:'';
@@ -424,14 +480,16 @@ function mandSupHtml(mand,sups,reqs,canEdit){
   let act='';
   if(canEdit&&s.status==='active'){
    if(s.name_check==='to_verify')act+=`<button class="btn small" data-ms="namok" data-id="${s.id}">Naam klopt</button>`;
-   if(!cur&&live&&s.name_check==='ok')act+=`<button class="btn small" data-ms="req" data-id="${s.id}">Verzoek opstellen</button>`;
+   if(!cur&&live&&s.name_check==='ok')act+=((mand._periods||[]).length?`<select class="msper" data-sup="${s.id}" title="Periode van het verzoek">${mand._periods.map(p=>{const q=reqPeriod(p);return `<option value="${q.s}|${q.e}">${esc(q.label)}</option>`}).join('')}</select>`:'')+`<button class="btn small" data-ms="req" data-id="${s.id}">Verzoek opstellen</button>`;
    if(cur&&cur.status==='draft')act+=`<button class="btn small primary" data-ms="appr" data-id="${cur.id}">${cur.drafted_by===S.user.id?(S.role==='admin'?'Zelf goedkeuren':'Wacht op 2e medewerker'):'Goedkeuren'}</button>`;
    if(cur&&cur.status==='approved')act+=`<button class="btn small" data-ms="mail" data-id="${cur.id}">Mailtekst kopiëren</button><button class="btn small primary" data-ms="sent" data-id="${cur.id}">Is verstuurd</button>`;
-   if(cur&&cur.status==='sent')act+=`<button class="btn small primary" data-ms="answ" data-id="${cur.id}">Antwoord ontvangen</button>`;
+   if(cur&&cur.status==='sent')act+=`<button class="btn small primary" data-ms="answ" data-id="${cur.id}">Antwoord ontvangen</button><button class="btn small" data-ms="decl" data-id="${cur.id}">Leverancier weigert</button>`;
    if(cur)act+=`<button class="btn small" data-ms="canc" data-id="${cur.id}">Verzoek annuleren</button>`;
    act+=`<button class="btn small" data-ms="revk" data-id="${s.id}">Uit machtiging halen</button>`;
   }
-  return `<div class="note" style="white-space:normal"><span>${esc(MROLE[s.role]||s.role)} · bron: ${esc(MVIA[s.confirmed_via]||s.source)}${s.status==='revoked'?' · ingetrokken '+fmtDT(s.revoked_at):''}</span><div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><b>${esc(s.supplier_name)}</b>${s.status==='revoked'?chip(['Ingetrokken','c-bad']):s.name_check==='to_verify'?chip(['Naam controleren','c-warn']):chip(['Actief','c-ok'])}${last?'<small>verzoek:</small>'+chip(MREQ[last.status])+(last.self_approved?'<small>(zelf goedgekeurd)</small>':''):''}</div><small>Mag opvragen: ${s.scope.map(x=>esc(MSCOPE[x]||x)).join(', ')}</small>${act?`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${act}</div>`:''}</div>`}).join('');
+  const rn=rq.find(r=>r.needs_revoke_notice);
+  if(rn)act+=`<span class="chip c-bad">Intrekking nog melden aan leverancier</span>`+(canEdit?`<button class="btn small" data-ms="rmail" data-id="${rn.id}">Intrekmail kopiëren</button><button class="btn small primary" data-ms="rdone" data-id="${rn.id}">Leverancier is ingelicht</button>`:'');
+  return `<div class="note" style="white-space:normal"><span>${esc(MROLE[s.role]||s.role)} · bron: ${esc(MVIA[s.confirmed_via]||s.source)}${s.status==='revoked'?' · ingetrokken '+fmtDT(s.revoked_at):''}</span><div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><b>${esc(s.supplier_name)}</b>${s.status==='revoked'?chip(['Ingetrokken','c-bad']):s.name_check==='to_verify'?chip(['Naam controleren','c-warn']):chip(['Actief','c-ok'])}${last?'<small>verzoek:</small>'+chip(MREQ[last.status])+(last.period_start?'<small>'+dNL(last.period_start)+' t/m '+dNL(last.period_end)+'</small>':'')+(last.self_approved?'<small>(zelf goedgekeurd)</small>':''):''}</div><small>Mag opvragen: ${s.scope.map(x=>esc(MSCOPE[x]||x)).join(', ')}</small>${act?`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${act}</div>`:''}</div>`}).join('');
  const add=canEdit&&!['revoked','rejected'].includes(mand.status)?`<details style="margin-top:8px"><summary>Leverancier toevoegen</summary><div class="form">
    <div class="row"><input id="msname" maxlength="120" placeholder="Naam leverancier"><select id="msrole">${Object.entries(MROLE).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></div>
    <div class="row" style="flex-wrap:wrap;gap:10px">${Object.entries(MSCOPE).map(([k,v])=>`<label style="font-size:13px"><input type="checkbox" class="msscope" value="${k}" ${k==='volume'?'checked':''}> ${v}</label>`).join('')}</div>
@@ -444,8 +502,9 @@ function mandSupHtml(mand,sups,reqs,canEdit){
   ${add}
   <div class="row" style="margin-top:8px"><button class="btn small" id="msprint">Machtiging afdrukken</button></div>
   <div class="msg" id="msmsg"></div>`}
-function mandMail(l,r){const sc=r.scope.map(x=>(MSCOPE[x]||x).toLowerCase()).join(', ');
- return `Onderwerp: Verzoek gegevens ${l.company_name} (machtiging)\n\nGeachte heer/mevrouw,\n\nNamens onze klant ${l.company_name} vragen wij u, op basis van de bijgevoegde machtiging, om de volgende gegevens over het afgelopen jaar: ${sc}.\n\nWij gebruiken deze gegevens uitsluitend om voor ${l.company_name} de inkoop te beoordelen. De klant kan de machtiging op elk moment intrekken.\n\nWilt u de gegevens sturen als PDF of Excel naar dit e-mailadres?\n\nMet vriendelijke groet,\nHoreca United`}
+function mandMail(l,r){const sc=r.scope.map(x=>(MSCOPE[x]||x).toLowerCase()).join(', ');const per=r.period_start?`de periode ${dNL(r.period_start)} t/m ${dNL(r.period_end)}`:'het afgelopen jaar';
+ return `Onderwerp: Verzoek gegevens ${l.company_name} (machtiging)\n\nGeachte heer/mevrouw,\n\nNamens onze klant ${l.company_name} vragen wij u, op basis van de bijgevoegde machtiging, om de volgende gegevens over ${per}: ${sc}.\n\nWij gebruiken deze gegevens uitsluitend om voor ${l.company_name} de inkoop te beoordelen. De klant kan de machtiging op elk moment intrekken.\n\nWilt u de gegevens sturen als PDF of Excel naar dit e-mailadres?\n\nMet vriendelijke groet,\nHoreca United`}
+function revokeMail(l,r){return `Onderwerp: Intrekking machtiging ${l.company_name}\n\nGeachte heer/mevrouw,\n\nOp ${r.sent_at?dNL(r.sent_at):'een eerdere datum'} hebben wij u namens ${l.company_name} gevraagd om inkoopgegevens te verstrekken op basis van een machtiging. ${l.company_name} heeft deze machtiging voor uw organisatie ingetrokken.\n\nWilt u ons verzoek als vervallen beschouwen en geen gegevens meer aan ons verstrekken? Gegevens die u al heeft gestuurd, gebruiken wij niet verder voor nieuwe analyses.\n\nMet vriendelijke groet,\nHoreca United`}
 function mandPrint(l,mand,sups){const w=window.open('','_blank');if(!w)return;
  const act=sups.filter(s=>s.status==='active');
  w.document.write(`<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>Machtiging ${esc(l.company_name)}</title><style>body{font:14px/1.5 Arial,sans-serif;max-width:720px;margin:40px auto;color:#1f2a24}h1{font-size:22px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top}.sig{margin-top:40px;display:grid;grid-template-columns:1fr 1fr;gap:30px}.sig div{border-top:1px solid #333;padding-top:6px}</style></head><body>
@@ -463,7 +522,10 @@ function bindMandSup(l,mand,sups,reqs){
  if($('#msadd'))$('#msadd').onclick=()=>go(()=>{const n=$('#msname').value.trim();if(n.length<2)throw new Error('Vul de naam van de leverancier in.');const sc=[...document.querySelectorAll('.msscope:checked')].map(x=>x.value);if(!sc.length)throw new Error('Kies minstens één soort gegevens.');return api.supAdd(mand.id,n,$('#msrole').value,sc,$('#msvia').value,$('#msnote').value.trim())},'Leverancier toegevoegd.');
  document.querySelectorAll('[data-ms]').forEach(b=>b.onclick=()=>{const id=b.dataset.id,k=b.dataset.ms;
   if(k==='namok')return go(()=>api.supUpdate(id,null,null,'ok',reason()||''),'Naam bevestigd.');
-  if(k==='req')return go(()=>api.reqCreate(id,'email',null,null),'Verzoek opgesteld als concept.');
+  if(k==='req')return go(()=>{const sel=document.querySelector(`.msper[data-sup="${id}"]`);if((mand._periods||[]).length&&!sel)throw new Error('Kies de periode van het verzoek.');const [ps,pe]=sel?sel.value.split('|'):[null,null];return api.reqCreate(id,'email',null,null,ps,pe)},'Verzoek opgesteld als concept.');
+  if(k==='decl')return go(()=>{if(reason().length<5)throw new Error('Geef in het notitieveld aan waarom de leverancier weigert.');return api.reqSet(id,'declined',reason(),null)},'Weigering vastgelegd.');
+  if(k==='rdone')return go(()=>api.revokeNoticeDone(id,reason()),'Vastgelegd dat de leverancier is ingelicht.');
+  if(k==='rmail'){const r=reqs.find(x=>x.id===id);const t=revokeMail(l,r);(navigator.clipboard?.writeText(t)||Promise.reject()).then(()=>{m.className='msg ok';m.textContent='Intrekmail gekopieerd. Klik daarna op ‘Leverancier is ingelicht’.'},()=>{m.className='msg';m.textContent=t});return}
   if(k==='appr')return go(()=>api.reqSet(id,'approved',null,null),'Goedgekeurd.');
   if(k==='sent')return go(()=>api.reqSet(id,'sent',null,null),'Gemarkeerd als verstuurd.');
   if(k==='answ')return go(()=>api.reqSet(id,'answered',reason()||null,null),'Antwoord vastgelegd. Upload het document bij de klant onder Documenten.');
@@ -509,7 +571,7 @@ async function beerScanLoad(o,canEdit,leadId,src){const box=$('#beerbox');if(!bo
 async function orgMandLoad(o,canEdit){const box=$('#orgmand');if(!box)return;
  try{const mand=await api.orgMandate(o);const org=(S.orgs||[]).find(x=>x.id===o)||{};
   if(!mand){box.innerHTML='';return}
-  const [sups,reqs,evs,sigs]=await Promise.all([api.mandSuppliers(mand.id).catch(()=>[]),api.mandRequests(mand.id).catch(()=>[]),api.orgMandEvents(o).catch(()=>[]),api.mandSignatures(mand.id).catch(()=>[])]);
+  const [sups,reqs,evs,sigs,pers]=await Promise.all([api.mandSuppliers(mand.id).catch(()=>[]),api.mandRequests(mand.id).catch(()=>[]),api.orgMandEvents(o).catch(()=>[]),api.mandSignatures(mand.id).catch(()=>[]),api.mandPeriods(mand.id).catch(()=>[])]);mand._periods=pers;
   if(S.costOrg!==o||!$('#orgmand'))return;
   const ctx={company_name:org.name||'',contact_name:mand.signer_name||'',reload:()=>orgMandLoad(o,canEdit)};
   $('#orgmand').innerHTML=`<h3>Machtiging</h3><div class="card" style="padding:16px">
@@ -547,6 +609,8 @@ function eventText(e){const d=e.details||{};switch(e.event_type){
  case 'mandate_request_cancelled':return `Verzoek ${d.supplier||''} geannuleerd`;
  case 'mandate_linked_org':return 'Machtiging gekoppeld aan pilotklant';
  case 'lead_linked_org':return 'Gekoppeld aan pilotklant'+(d.mandate_linked?' (machtiging gaat mee)':'')+(d.note?' — '+d.note:'');
+ case 'mandate_request_declined':return `Leverancier weigert het verzoek${d.supplier?' ('+esc(d.supplier)+')':''}`;
+ case 'mandate_revoke_notice_sent':return `Leverancier ingelicht over intrekking${d.supplier?' ('+esc(d.supplier)+')':''}`;
  case 'mandate_pdf_created':return `PDF van ondertekening gemaakt${d.by==='staff'?' (door Horeca United)':''}`;
  case 'mandate_signed':return `Machtiging ondertekend door ${d.signer||'klant'}${d.function?' ('+d.function+')':''} — ${d.suppliers??'?'} leverancier(s)`;
  default:return e.event_type.replace(/_/g,' ')}}
