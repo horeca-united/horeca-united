@@ -1,16 +1,21 @@
-Proefrun 2026-12-05 (tweede ronde, met persoonlijke uitnodigingen) op productiedatabase yyvzqnjumnpotawnrvfw,
-binnen één transactie en daarna volledig teruggedraaid (nagecontroleerd: geen tabellen, functies of factoren achtergebleven).
-Rollen: echte 'authenticated'/'anon' met JWT-claims (sub, aal). Klant A = Test Restaurant, klant B = Restaurant 't Volk,
-admin = hui@, alleen-lezen = Paul.
+HUOS pilot-readiness — proefrun migratie 20261205010000 op productiedatabase (teruggedraaid)
+Datum: 2026-12-05. Methode: hele migratie + tests in één DO-blok, afgesloten met RAISE → volledige rollback.
 
-Resultaat: 131 van 131 OK
-  51 klantscheiding (herhaling matrix 4 dec, ná de migratie)
-   8 rechten nieuwe objecten
-  10 MFA medewerkers
-  10 uitnodigen en toegang
-  16 ingetrokken toegang met geldig JWT
-   4 documenten
-  21 persoonlijke uitnodigingen (7 dagen, eenmalig, vervangen, intrekken, verlopen + nieuwe aanvragen, rechten)
-   6 juridische poort
-   5 feedback
-Browser: klant 30/30, beheer 31/31 (ook onder afgedwongen CSP).
+Run 1 (volledige migratie, ontwerp met e-mailverificatie per uitnodiging): 140 tests
+  T Klantscheiding 51/51 · N Rechten 8/8 · M MFA 10/10 · U Uitnodigen 10/10 · R Ingetrokken toegang 16/16
+  D Documenten 4/4 · I Persoonlijke uitnodigingen 29/30 · J Juridische poort 6/6 · F Feedback 5/5
+  1 FAIL = testfout, geen codefout: de test las als ingelogde klant de deelnemerstabel, die door RLS
+  (terecht) alleen voor medewerkers leesbaar is → NULL. Test gesplitst (statuscontrole buiten klantrol).
+
+Run 2 (volledige migratie + gecorrigeerde test verlopen uitnodiging): 7/7
+  OK geldige open uitnodiging: toegang mogelijk (vóór verloop)
+  OK verlopen -> reden verlopen, start geweigerd
+  OK account met verlopen uitnodiging krijgt geen toegang (0 organisaties, my_access invite_expired)
+  OK klant kan deelnemerstabel niet lezen
+  OK verlopen: deelnemer blijft uitgenodigd (niet actief)
+  OK verlopen uitnodiging niet verbruikt
+  OK overzicht toont verlopen
+
+Na beide runs gecontroleerd: geen nieuwe tabellen (to_regclass null), 0 zz_-hulpfuncties, 0 MFA-factoren,
+0 tijdelijke testaccounts, 0 huos_access_gate-policies. Productie is ongewijzigd.
+Generator: supabase/tests/pilot_readiness_dryrun_gen.py (bevat de gecorrigeerde test; 141 tests).

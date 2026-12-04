@@ -127,7 +127,8 @@ end $function$;
 -- 3. Nieuwe functies en tabellen
 drop function if exists public.huos_invitation_renew_request(text);
 drop function if exists public.huos_invitation_bind_user(uuid,uuid);
-drop function if exists public.huos_invitation_redeem(text);
+drop function if exists public.huos_invitation_check(text);
+drop function if exists public.huos_invitation_start(text);
 drop function if exists public.huos_invitation_create(uuid,uuid,text,text);
 drop table if exists public.huos_pilot_invitations;
 drop function if exists public.huos_participants_overview();

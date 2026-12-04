@@ -1,9 +1,11 @@
-// HUOS — persoonlijke pilotuitnodiging inwisselen of (na verlopen) een nieuwe aanvragen.
-// POST {action:"redeem"|"renew", token}
-// - Geen inlog nodig (verify_jwt uit): het geheime token ís het bewijs. Alleen de SHA-256 ervan wordt opgezocht.
-// - redeem: eenmalig. De server maakt pas nu een korte Supabase-inloglink (generateLink, geen e-mail) en geeft
-//   de token_hash terug; de browser logt daar direct mee in (verifyOtp). Geldigheid volgt de algemene
-//   Supabase-instelling (voorstel: 30 minuten), maar wordt binnen seconden gebruikt.
+// HUOS — persoonlijke pilotuitnodiging gebruiken of (na verlopen) een nieuwe aanvragen.
+// POST {action:"check"|"start"|"renew", token, email?}
+// - Geen inlog nodig (verify_jwt uit): het geheime token is stap 1. Alleen de SHA-256 ervan wordt opgezocht.
+// - check: status + gemaskeerd e-mailadres (geen bijwerkingen).
+// - start: de ontvanger typt zijn e-mailadres; alleen als dat exact het uitgenodigde adres is, stuurt Supabase
+//   daar een korte inlogcode/-link naartoe (algemene termijn, 30 min). Pas na inloggen met die code is het
+//   e-mailadres geverifieerd; dan verbruikt de database de uitnodiging eenmalig (huos_my_access).
+//   Iemand die alleen de link heeft (doorgestuurd, WhatsApp) komt dus niet binnen zonder toegang tot de mailbox.
 // - renew: alleen met het eigen, verlopen token; max. 3× en 1× per 24 uur. Neutraal antwoord, nooit registratie.
 // - Rate limit per IP: 20 pogingen per uur.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -73,7 +75,7 @@ Deno.serve(async (req) => {
     if (raw.length > 500) throw Error("too large");
     body = JSON.parse(raw);
   } catch { return reply(400, { error: "Ongeldige aanvraag." }, origin); }
-  const action = body?.action === "renew" ? "renew" : body?.action === "redeem" ? "redeem" : "";
+  const action = ["check", "start", "renew"].includes(String(body?.action)) ? String(body.action) : "";
   const token = typeof body?.token === "string" ? body.token : "";
   if (!action || !TOKEN.test(token)) return reply(400, { error: "Deze uitnodigingslink is niet geldig.", reason: "invalid" }, origin);
 
@@ -106,32 +108,45 @@ Deno.serve(async (req) => {
       return reply(200, { ok: true, message: RENEW_MSG }, origin); // altijd hetzelfde antwoord
     }
 
-    // redeem
-    const r = await db.rpc("huos_invitation_redeem", { p_token_hash: hash });
-    if (r.error) { console.error("redeem", r.error.code); return reply(503, { error: "Tijdelijk niet beschikbaar. Probeer het later opnieuw." }, origin); }
-    const d = r.data as { ok: boolean; reason?: string; participant_id?: string; email?: string; user_id?: string | null };
-    if (!d.ok) {
-      const msg = d.reason === "expired" ? "Deze uitnodiging is verlopen." : d.reason === "used" ? "Deze uitnodiging is al gebruikt. Log in met je e-mailadres en wachtwoord." : "Deze uitnodigingslink is niet (meer) geldig.";
-      return reply(410, { error: msg, reason: d.reason }, origin);
+    const reasonMsg = (r?: string) => r === "expired" ? "Deze uitnodiging is verlopen." : r === "used" ? "Deze uitnodiging is al gebruikt. Log in met je e-mailadres en wachtwoord." : r === "too_many" ? "Er zijn te veel codes aangevraagd met deze uitnodiging. Vraag Horeca United om een nieuwe link." : r === "wait" ? "Er is net een code verstuurd. Wacht een minuut voordat je een nieuwe aanvraagt." : "Deze uitnodigingslink is niet (meer) geldig.";
+    if (action === "check") {
+      const c = await db.rpc("huos_invitation_check", { p_token_hash: hash });
+      if (c.error) { console.error("check", c.error.code); return reply(503, { error: "Tijdelijk niet beschikbaar." }, origin); }
+      const d = c.data as { ok: boolean; reason?: string; email_masked?: string; company?: string; expires_at?: string };
+      if (!d.ok) return reply(410, { error: reasonMsg(d.reason), reason: d.reason }, origin);
+      return reply(200, { ok: true, email_masked: d.email_masked, company: d.company ?? null, expires_at: d.expires_at }, origin);
     }
+
+    // start: e-mailadres moet exact overeenkomen met het uitgenodigde adres
+    const typed = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed)) return reply(400, { error: "Vul je e-mailadres in." }, origin);
+    const chk = await db.rpc("huos_invitation_check", { p_token_hash: hash });
+    const cd = chk.data as { ok: boolean; reason?: string } | null;
+    if (chk.error || !cd?.ok) return reply(410, { error: reasonMsg(cd?.reason), reason: cd?.reason }, origin);
+    const st = await db.rpc("huos_invitation_start", { p_token_hash: hash });
+    if (st.error) { console.error("start", st.error.code); return reply(503, { error: "Tijdelijk niet beschikbaar." }, origin); }
+    const d = st.data as { ok: boolean; reason?: string; participant_id?: string; email?: string; user_id?: string | null };
+    if (!d.ok) return reply(d.reason === "wait" ? 429 : 410, { error: reasonMsg(d.reason), reason: d.reason }, origin);
     const email = String(d.email).toLowerCase();
+    // Zelfde antwoord bij een verkeerd adres (geen bevestiging welk adres hoort bij de link); de poging telt wel mee.
+    if (typed !== email) return reply(200, { ok: true, sent: true }, origin);
     let userId = d.user_id ?? null;
     if (!userId) userId = await findUserByEmail(email);
     if (!userId) {
+      // Account zonder wachtwoord; inloggen kan alleen met de code die naar dit adres gaat.
       const cu = await db.auth.admin.createUser({ email, email_confirm: true });
       if (cu.error || !cu.data.user) throw Error("createUser " + (cu.error?.status ?? ""));
       userId = cu.data.user.id;
     } else {
-      const uu = await db.auth.admin.updateUserById(userId, { ban_duration: "none", email_confirm: true });
+      const uu = await db.auth.admin.updateUserById(userId, { ban_duration: "none" });
       if (uu.error) console.error("unban", uu.error.status);
     }
-    const b = await db.rpc("huos_invitation_bind_user", { p_participant: d.participant_id, p_user: userId });
-    if (b.error) throw Error("bind " + b.error.code);
-    // Korte, eenmalige Supabase-inlog. Er wordt GEEN e-mail verstuurd; de browser gebruikt de hash direct.
-    const g = await db.auth.admin.generateLink({ type: "magiclink", email });
-    const th = (g.data as { properties?: { hashed_token?: string } } | null)?.properties?.hashed_token;
-    if (g.error || !th) throw Error("generateLink " + (g.error?.status ?? ""));
-    return reply(200, { ok: true, token_hash: th, type: "magiclink", email }, origin);
+    const bd = await db.rpc("huos_invitation_bind_user", { p_participant: d.participant_id, p_user: userId });
+    if (bd.error) throw Error("bind " + bd.error.code);
+    // Korte code/link via de normale Supabase-mail (eigen SMTP). Geen nieuw account mogelijk.
+    const otp = await db.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: APP_URL } });
+    if (otp.error) throw Error("otp " + (otp.error.status ?? ""));
+    return reply(200, { ok: true, sent: true }, origin);
   } catch (e) {
     console.error("huos-invite-redeem", action, (e as Error).message);
     return reply(502, { error: "Inloggen via de uitnodiging lukte niet. Neem contact op met Horeca United." }, origin);

@@ -1478,7 +1478,7 @@ async function accessGate(){
   const r=await client.rpc('huos_my_access');
   if(r.error){if(/PGRST202|42883|Could not find/i.test((r.error.code||'')+' '+(r.error.message||'')))return 'ok';throw r.error}
   const a=r.data||{};
-  if(a.blocked){await client.auth.signOut({scope:'local'});user=null;nav();showLogin();el('authMsg').innerHTML='<div class="error">Je toegang tot de HUOS-pilot is gepauzeerd of beëindigd. Neem contact op met Horeca United als je denkt dat dit niet klopt.</div>';return 'stop'}
+  if(a.blocked){await client.auth.signOut({scope:'local'});user=null;nav();showLogin();el('authMsg').innerHTML='<div class="error">'+(a.invite_expired?'Je uitnodiging is verlopen of ingetrokken. Open de link uit je uitnodiging om een nieuwe aan te vragen, of neem contact op met Horeca United.':'Je toegang tot de HUOS-pilot is gepauzeerd of beëindigd. Neem contact op met Horeca United als je denkt dat dit niet klopt.')+'</div>';return 'stop'}
   if(Array.isArray(a.legal_missing)&&a.legal_missing.length){await showLegal();return 'stop'}
   return 'ok';
  }catch(e){page('authView');nav();alert('authMsg','Je toegang kon niet worden gecontroleerd. Probeer het later opnieuw.',true);return 'stop'}
@@ -1517,24 +1517,39 @@ async function sendFeedback(){
  catch(e){alert('fbMsg','Versturen mislukt: '+(e.message||e),true)}finally{b.disabled=false}
 }
 client.auth.onAuthStateChange((event,session)=>{const prev=user?.id;user=session?.user??null;nav();if(event==='SIGNED_IN'&&user){setTimeout(()=>openWorkspace(),0)}else if(event==='SIGNED_OUT'){generation++;org=null;entries=[];docs=[];setTimeout(()=>showLanding(),0)}else if(prev&&user&&prev!==user.id){generation++;org=null;entries=[];docs=[];setTimeout(()=>openWorkspace(),0)}});
-async function invCall(action){const r=await fetch(URL_SUPABASE+'/functions/v1/huos-invite-redeem',{method:'POST',headers:{'Content-Type':'application/json','apikey':KEY_SUPABASE},body:JSON.stringify({action,token:INVITE_TOKEN})});const b=await r.json().catch(()=>({}));return {status:r.status,body:b}}
+async function invCall(action,extra){const r=await fetch(URL_SUPABASE+'/functions/v1/huos-invite-redeem',{method:'POST',headers:{'Content-Type':'application/json','apikey':KEY_SUPABASE},body:JSON.stringify({action,token:INVITE_TOKEN,...(extra||{})})});const b=await r.json().catch(()=>({}));return {status:r.status,body:b}}
+let invEmail='';
+function invShow(t,x,act){el('invTitle').textContent=t;el('invText').textContent=x;el('invActions').innerHTML=act||'';alert('invMsg','')}
 async function redeemInvite(){
  page('inviteView');nav();
- const show=(t,x,act)=>{el('invTitle').textContent=t;el('invText').textContent=x;el('invActions').innerHTML=act||''};
  try{
-  const {status,body}=await invCall('redeem');
-  if(status===200&&body.ok&&body.token_hash){
-   show('Welkom bij de HUOS-pilot','Je uitnodiging is geldig. Je wordt nu ingelogd; daarna kies je een eigen wachtwoord.');
-   cameViaLink=true;
-   try{await client.auth.signOut({scope:'local'})}catch(_){}
-   const v=await client.auth.verifyOtp({token_hash:body.token_hash,type:body.type||'magiclink'});
-   if(v.error)throw v.error;
-   user=v.data?.user??v.data?.session?.user??null;nav();return openWorkspace();
-  }
-  if(body.reason==='expired'){show('Deze uitnodiging is verlopen','Persoonlijke uitnodigingen zijn 7 dagen geldig. Vraag hieronder een nieuwe aan; die gaat alleen naar het e-mailadres waarop je bent uitgenodigd.','<button class="btn" id="invRenew" onclick="renewInvite()">Nieuwe uitnodiging aanvragen ↗</button>');return}
-  if(body.reason==='used'){show('Deze uitnodiging is al gebruikt','Log in met je e-mailadres en wachtwoord. Wachtwoord vergeten? Vraag op het inlogscherm een inloglink aan.','<button class="btn" onclick="showLogin()">Naar inloggen ↗</button>');return}
-  show('Uitnodiging niet geldig',body.error||'Deze uitnodigingslink is niet (meer) geldig. Neem contact op met Horeca United.','<button class="btn ghost" onclick="showLanding()">Naar de homepage</button>');
- }catch(e){show('Er ging iets mis','Je uitnodiging kon niet worden verwerkt. Probeer het later opnieuw of neem contact op met Horeca United.','<button class="btn ghost" onclick="showLanding()">Naar de homepage</button>')}
+  const {status,body}=await invCall('check');
+  if(status===200&&body.ok){
+   invShow('Welkom bij de HUOS-pilot','Deze persoonlijke uitnodiging hoort bij '+(body.email_masked||'jouw e-mailadres')+(body.company?' ('+body.company+')':'')+'. Vul je e-mailadres in; we sturen er een inlogcode naartoe. Zo weten we zeker dat jij het bent.',
+    '<div class="field"><label for="invEmail">E-mailadres</label><input id="invEmail" type="email" autocomplete="email" placeholder="Het adres waarop je bent uitgenodigd" onkeydown="if(event.key===\'Enter\')startInvite()"></div><button class="btn" id="invStart" onclick="startInvite()">Stuur mij een inlogcode ↗</button>');
+   setTimeout(()=>el('invEmail')&&el('invEmail').focus(),50);return}
+  if(body.reason==='expired'){invShow('Deze uitnodiging is verlopen','Persoonlijke uitnodigingen zijn 7 dagen geldig. Vraag hieronder een nieuwe aan; die gaat alleen naar het e-mailadres waarop je bent uitgenodigd.','<button class="btn" id="invRenew" onclick="renewInvite()">Nieuwe uitnodiging aanvragen ↗</button>');return}
+  if(body.reason==='used'){invShow('Deze uitnodiging is al gebruikt','Log in met je e-mailadres en wachtwoord. Wachtwoord vergeten? Vraag op het inlogscherm een inloglink aan.','<button class="btn" onclick="showLogin()">Naar inloggen ↗</button>');return}
+  invShow('Uitnodiging niet geldig',body.error||'Deze uitnodigingslink is niet (meer) geldig. Neem contact op met Horeca United.','<button class="btn ghost" onclick="showLanding()">Naar de homepage</button>');
+ }catch(e){invShow('Er ging iets mis','Je uitnodiging kon niet worden gecontroleerd. Probeer het later opnieuw of neem contact op met Horeca United.','<button class="btn ghost" onclick="showLanding()">Naar de homepage</button>')}
+}
+async function startInvite(){
+ const em=(el('invEmail').value||'').trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))return alert('invMsg','Vul een geldig e-mailadres in.',true);
+ const b=el('invStart');b.disabled=true;alert('invMsg','');
+ try{const {status,body}=await invCall('start',{email:em});
+  if(status!==200||!body.ok)throw new Error(body.error||'Versturen lukte niet.');
+  invEmail=em;
+  invShow('Kijk in je mailbox','Als dit het adres is waarop je bent uitgenodigd, staat er binnen een paar minuten een e-mail met een inlogcode in je mailbox (kijk ook bij spam). De code is 30 minuten geldig. Vul hem hieronder in, of klik op de link in die e-mail.',
+   '<div class="field"><label for="invCode">Inlogcode</label><input id="invCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456" onkeydown="if(event.key===\'Enter\')verifyInvite()"></div><button class="btn" id="invVerify" onclick="verifyInvite()">Inloggen ↗</button> <button class="btn ghost" onclick="redeemInvite()">Ander e-mailadres</button>');
+  setTimeout(()=>el('invCode')&&el('invCode').focus(),50)}
+ catch(e){alert('invMsg',e.message||'Versturen lukte niet.',true);b.disabled=false}
+}
+async function verifyInvite(){
+ const code=(el('invCode').value||'').replace(/\s/g,'');if(!/^\d{6,10}$/.test(code))return alert('invMsg','Vul de code uit de e-mail in.',true);
+ const b=el('invVerify');b.disabled=true;alert('invMsg','');
+ try{cameViaLink=true;const v=await client.auth.verifyOtp({email:invEmail,token:code,type:'email'});if(v.error)throw v.error;
+  user=v.data?.user??v.data?.session?.user??null;nav();return openWorkspace()}
+ catch(e){alert('invMsg',/expired|invalid/i.test(e.message||'')?'Deze code klopt niet of is verlopen. Vraag zo nodig een nieuwe code aan.':(e.message||'Inloggen lukte niet.'),true);b.disabled=false}
 }
 async function renewInvite(){const b=el('invRenew');if(b)b.disabled=true;alert('invMsg','');
  try{const {status,body}=await invCall('renew');if(status===429)throw new Error(body.error);alert('invMsg',body.message||'Je aanvraag is ontvangen.');if(b)b.remove()}
