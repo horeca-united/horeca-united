@@ -125,6 +125,11 @@ begin
 end $function$;
 
 -- 3. Nieuwe functies en tabellen
+drop function if exists public.huos_invitation_renew_request(text);
+drop function if exists public.huos_invitation_bind_user(uuid,uuid);
+drop function if exists public.huos_invitation_redeem(text);
+drop function if exists public.huos_invitation_create(uuid,uuid,text,text);
+drop table if exists public.huos_pilot_invitations;
 drop function if exists public.huos_participants_overview();
 drop function if exists public.huos_feedback_set(uuid,text,text);
 drop function if exists public.huos_feedback_submit(text,text,text);
@@ -153,3 +158,4 @@ drop table if exists public.huos_settings;
 -- 4. v1 anon-rechten terug (alleen als iets in v1 ze echt nodig blijkt te hebben)
 -- grant insert, update, delete, truncate, references, trigger
 --   on public.benchmark_data, public.categories, public.category_keywords, public.data_sources, public.suppliers to anon;
+

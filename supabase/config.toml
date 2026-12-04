@@ -14,6 +14,9 @@ verify_jwt = true
 [functions.huos-invite]
 verify_jwt = true    # daarnaast: admin + aal2 in de code
 
+[functions.huos-invite-redeem]
+verify_jwt = false   # geheim uitnodigingstoken is het bewijs; herkomstcontrole + rate limit in de code
+
 [functions.extract-pdf]
 verify_jwt = true
 

@@ -10,6 +10,7 @@
 --  5. Juridische documenten + acceptaties (concepten; poort pas actief na publicatie)
 --  6. Overzicht-RPC voor beheer (tab Pilotdeelnemers)
 --  7. v1: anon-schrijfrechten intrekken op 5 oude tabellen
+--  8. Persoonlijke pilotuitnodigingen (7 dagen, eenmalig, gekoppeld aan één deelnemer, intrekbaar)
 --
 -- Terugdraaien: zie supabase/rollback/20261205010000_huos_pilot_readiness_down.sql
 
@@ -131,6 +132,8 @@ create table if not exists public.huos_pilot_participants (
   blocked_at timestamptz,
   ended_at timestamptz,
   last_seen_at timestamptz,
+  renew_requested_at timestamptz,
+  renew_count int not null default 0,
   source text not null default 'beheer' check (source in ('beheer','backfill')),
   created_by uuid,
   created_at timestamptz not null default now(),
@@ -272,6 +275,13 @@ begin
     blocked_at = case when p_action = 'block' then now() when p_action = 'restore' then null else blocked_at end,
     ended_at = case when p_action = 'end' then now() else ended_at end
   where id = p_id;
+  if p_action in ('revoke_invite','block','end') then
+    update public.huos_pilot_invitations set revoked_at = now(), revoked_reason = p_action
+     where participant_id = p_id and used_at is null and revoked_at is null;
+  end if;
+  if p_action in ('invite','resend') then
+    update public.huos_pilot_participants set renew_requested_at = null where id = p_id;
+  end if;
   insert into public.huos_participant_events (participant_id, actor_id, event, from_status, to_status, note)
   values (p_id, p_actor, p_action, p.status, v_to, nullif(btrim(p_reason),''));
   return jsonb_build_object('id', p_id, 'from', p.status, 'to', v_to, 'user_id', coalesce(p_user, p.user_id), 'email', p.email);
@@ -570,7 +580,7 @@ returns table (
   organization_id uuid, organization_name text, invite_count int, invited_at timestamptz, last_invite_at timestamptz,
   activated_at timestamptz, last_sign_in_at timestamptz, last_seen_at timestamptz, email_confirmed boolean,
   profile_pct int, documents int, contracts int, mandate_status text, feedback_open int, internal_notes text,
-  legal_missing text[], created_at timestamptz)
+  legal_missing text[], created_at timestamptz, renew_requested_at timestamptz, invite_expires_at timestamptz)
 language plpgsql stable security definer set search_path = '' as $$
 begin
   if not public.huos_staff_has('viewer') then raise exception 'Niet bevoegd'; end if;
@@ -589,7 +599,8 @@ begin
          (select count(*)::int from public.huos_feedback f where f.organization_id = p.organization_id and f.status = 'new'),
          p.internal_notes,
          case when p.user_id is null then '{}'::text[] else public.huos_legal_missing(p.user_id) end,
-         p.created_at
+         p.created_at, p.renew_requested_at,
+         (select max(i.expires_at) from public.huos_pilot_invitations i where i.participant_id = p.id and i.used_at is null and i.revoked_at is null)
   from public.huos_pilot_participants p
   left join public.huos_pilot_organizations o on o.id = p.organization_id
   left join auth.users u on u.id = p.user_id
@@ -597,6 +608,96 @@ begin
      or public.huos_staff_can_access_org(p.organization_id)
   order by case p.status when 'invited' then 0 when 'active' then 1 when 'draft' then 2 when 'blocked' then 3 else 4 end,
            coalesce(p.company_name, p.email);
+end $$;
+
+
+------------------------------------------------------------------------------
+-- 8. Persoonlijke pilotuitnodigingen
+--    Supabase kent maar één geldigheidsduur voor álle e-maillinks (Email OTP expiration).
+--    Daarom: eigen uitnodiging van 7 dagen (alleen de SHA-256-hash staat in de database),
+--    eenmalig in te wisselen. Bij inwisselen maakt de server pas een korte Supabase-inloglink
+--    (volgens de algemene instelling) en geeft die direct aan de browser: er gaat geen tweede mail uit.
+------------------------------------------------------------------------------
+create table if not exists public.huos_pilot_invitations (
+  id uuid primary key default gen_random_uuid(),
+  participant_id uuid not null references public.huos_pilot_participants(id) on delete cascade,
+  token_hash text not null unique check (token_hash ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  revoked_at timestamptz,
+  revoked_reason text check (length(revoked_reason) <= 100),
+  created_by uuid,
+  delivery text not null default 'link' check (delivery in ('email','link')),
+  check (expires_at > created_at and expires_at <= created_at + interval '8 days')
+);
+create unique index if not exists huos_pilot_invitations_one_open on public.huos_pilot_invitations (participant_id)
+  where used_at is null and revoked_at is null;
+alter table public.huos_pilot_invitations enable row level security;
+revoke all on public.huos_pilot_invitations from anon, authenticated;
+grant select (id, participant_id, created_at, expires_at, used_at, revoked_at, revoked_reason, delivery) on public.huos_pilot_invitations to authenticated;
+create policy huos_invitations_staff_read on public.huos_pilot_invitations for select to authenticated
+  using (exists (select 1 from public.huos_pilot_participants p where p.id = participant_id));
+
+-- Nieuwe uitnodiging (service_role, na admin+aal2-controle in de Edge Function). Oude open uitnodiging vervalt.
+create or replace function public.huos_invitation_create(p_participant uuid, p_actor uuid, p_token_hash text, p_delivery text default 'link')
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_id uuid; v_exp timestamptz := now() + interval '7 days';
+begin
+  if not exists (select 1 from public.huos_pilot_participants where id = p_participant and status in ('draft','revoked','invited')) then
+    raise exception 'Deze deelnemer kan nu niet worden uitgenodigd';
+  end if;
+  update public.huos_pilot_invitations set revoked_at = now(), revoked_reason = 'replaced'
+   where participant_id = p_participant and used_at is null and revoked_at is null;
+  insert into public.huos_pilot_invitations (participant_id, token_hash, expires_at, created_by, delivery)
+  values (p_participant, lower(p_token_hash), v_exp, p_actor, coalesce(p_delivery,'link')) returning id into v_id;
+  return jsonb_build_object('invitation_id', v_id, 'expires_at', v_exp);
+end $$;
+
+-- Inwisselen (service_role, vanuit huos-invite-redeem). Eenmalig: de rij wordt in dezelfde transactie gemarkeerd.
+create or replace function public.huos_invitation_redeem(p_token_hash text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare i record; p record;
+begin
+  select * into i from public.huos_pilot_invitations where token_hash = lower(p_token_hash) for update;
+  if i.id is null then return jsonb_build_object('ok', false, 'reason', 'invalid'); end if;
+  select * into p from public.huos_pilot_participants where id = i.participant_id for update;
+  if i.used_at is not null then return jsonb_build_object('ok', false, 'reason', 'used'); end if;
+  if i.revoked_at is not null or p.status not in ('invited') then return jsonb_build_object('ok', false, 'reason', 'revoked'); end if;
+  if i.expires_at < now() then return jsonb_build_object('ok', false, 'reason', 'expired'); end if;
+  update public.huos_pilot_invitations set used_at = now() where id = i.id;
+  update public.huos_pilot_participants set status = 'active', activated_at = coalesce(activated_at, now()), last_seen_at = now(),
+         renew_requested_at = null where id = p.id;
+  insert into public.huos_participant_events (participant_id, actor_id, event, from_status, to_status)
+  values (p.id, p.user_id, 'invite_redeemed', p.status, 'active');
+  return jsonb_build_object('ok', true, 'participant_id', p.id, 'email', p.email, 'user_id', p.user_id);
+end $$;
+
+-- Koppel het (bij inwisselen aangemaakte) auth-account aan de deelnemer. Alleen service_role.
+create or replace function public.huos_invitation_bind_user(p_participant uuid, p_user uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  update public.huos_pilot_participants set user_id = p_user where id = p_participant and (user_id is null or user_id = p_user);
+  if not found then raise exception 'Deelnemer is al aan een ander account gekoppeld'; end if;
+end $$;
+
+-- Verlopen uitnodiging: nieuwe aanvragen. Alleen met het (verlopen) eigen token, dus geen openbare registratie.
+-- Max. 3 keer per deelnemer en 1 keer per 24 uur. Geeft terug of automatisch opnieuw versturen mag.
+create or replace function public.huos_invitation_renew_request(p_token_hash text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare i record; p record;
+begin
+  select * into i from public.huos_pilot_invitations where token_hash = lower(p_token_hash);
+  if i.id is null or i.used_at is not null or i.revoked_at is not null or i.expires_at >= now() then
+    return jsonb_build_object('ok', false);
+  end if;
+  select * into p from public.huos_pilot_participants where id = i.participant_id for update;
+  if p.status <> 'invited' or p.renew_count >= 3 or (p.renew_requested_at is not null and p.renew_requested_at > now() - interval '24 hours') then
+    return jsonb_build_object('ok', false);
+  end if;
+  update public.huos_pilot_participants set renew_requested_at = now(), renew_count = renew_count + 1 where id = p.id;
+  insert into public.huos_participant_events (participant_id, event, note) values (p.id, 'renew_requested', 'via verlopen uitnodiging');
+  return jsonb_build_object('ok', true, 'participant_id', p.id, 'email', p.email);
 end $$;
 
 ------------------------------------------------------------------------------
@@ -612,7 +713,8 @@ begin
     'huos_legal_missing(uuid)','huos_customer_access_ok()','huos_my_access()',
     'huos_legal_accept(uuid,text,text)','huos_legal_save_draft(text,text,text,text,boolean)','huos_legal_publish(uuid)',
     'huos_feedback_submit(text,text,text)','huos_feedback_set(uuid,text,text)','huos_participants_overview()',
-    'huos_participant_link_org()','huos_participant_touch_updated()'] loop
+    'huos_participant_link_org()','huos_participant_touch_updated()',
+    'huos_invitation_create(uuid,uuid,text,text)','huos_invitation_redeem(text)','huos_invitation_bind_user(uuid,uuid)','huos_invitation_renew_request(text)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated', f);
   end loop;
   foreach f in array array[
@@ -622,7 +724,8 @@ begin
     'huos_feedback_submit(text,text,text)','huos_feedback_set(uuid,text,text)','huos_participants_overview()'] loop
     execute format('grant execute on function public.%s to authenticated', f);
   end loop;
-  foreach f in array array['huos_participant_transition(uuid,text,uuid,text,uuid)','huos_revoke_user_sessions(uuid)','huos_legal_missing(uuid)'] loop
+  foreach f in array array['huos_participant_transition(uuid,text,uuid,text,uuid)','huos_revoke_user_sessions(uuid)','huos_legal_missing(uuid)',
+    'huos_invitation_create(uuid,uuid,text,text)','huos_invitation_redeem(text)','huos_invitation_bind_user(uuid,uuid)','huos_invitation_renew_request(text)'] loop
     execute format('grant execute on function public.%s to service_role', f);
   end loop;
 end $$;

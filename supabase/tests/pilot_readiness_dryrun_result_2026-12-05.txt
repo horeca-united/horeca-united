@@ -1,15 +1,16 @@
-Proefrun 2026-12-05 op productiedatabase yyvzqnjumnpotawnrvfw, binnen één transactie, daarna teruggedraaid
-(migratie 20261205010000 + testhulpfuncties, alles via RAISE EXCEPTION ongedaan gemaakt; nagecontroleerd: geen nieuwe tabellen/functies/factoren achtergebleven).
+Proefrun 2026-12-05 (tweede ronde, met persoonlijke uitnodigingen) op productiedatabase yyvzqnjumnpotawnrvfw,
+binnen één transactie en daarna volledig teruggedraaid (nagecontroleerd: geen tabellen, functies of factoren achtergebleven).
 Rollen: echte 'authenticated'/'anon' met JWT-claims (sub, aal). Klant A = Test Restaurant, klant B = Restaurant 't Volk,
 admin = hui@, alleen-lezen = Paul.
 
-Resultaat: 110 van 110 OK
-  51 klantscheiding (herhaling matrix 4 dec, nu ná de migratie)
+Resultaat: 131 van 131 OK
+  51 klantscheiding (herhaling matrix 4 dec, ná de migratie)
    8 rechten nieuwe objecten
   10 MFA medewerkers
   10 uitnodigen en toegang
   16 ingetrokken toegang met geldig JWT
-   4 documenten (staff en klant)
+   4 documenten
+  21 persoonlijke uitnodigingen (7 dagen, eenmalig, vervangen, intrekken, verlopen + nieuwe aanvragen, rechten)
    6 juridische poort
    5 feedback
-(Volledige uitvoer: zie het readinessrapport.)
+Browser: klant 30/30, beheer 31/31 (ook onder afgedwongen CSP).

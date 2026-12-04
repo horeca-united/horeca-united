@@ -1,7 +1,10 @@
 // HUOS — pilotdeelnemers uitnodigen en toegang beheren (alleen beheerder, alleen met tweede factor).
 // Acties: invite, resend, revoke_invite, block, restore, end.
 // - Nooit gegevens of accounts verwijderen: intrekken/blokkeren/beëindigen = account bannen + sessies intrekken.
-// - Echte e-mails gaan alleen weg als HUOS_INVITE_SEND=on (anders 409, er verandert niets).
+// - Uitnodiging = eigen token van 7 dagen (alleen de hash in de database), eenmalig in te wisselen via
+//   huos-invite-redeem. Supabase-inloglinks blijven kort (algemene instelling); die worden pas bij inwisselen gemaakt.
+// - Echte e-mail alleen als HUOS_INVITE_SEND=on én RESEND_API_KEY + HUOS_MAIL_FROM gezet zijn. Anders krijgt de
+//   beheerder de persoonlijke link één keer te zien om zelf te versturen (er gaat dan niets automatisch de deur uit).
 // - E-mailadres, organisatie en gebruiker worden server-side uit de deelnemer-rij gehaald, niet uit de aanvraag.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
@@ -14,7 +17,10 @@ const API = Deno.env.get("SUPABASE_URL") ?? "";
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const SEND = (Deno.env.get("HUOS_INVITE_SEND") ?? "").trim().toLowerCase() === "on";
-const REDIRECT = (Deno.env.get("HUOS_INVITE_REDIRECT") ?? "https://mijn.horecaunited.nl/").trim();
+const RESEND_KEY = (Deno.env.get("RESEND_API_KEY") ?? "").trim();
+const MAIL_FROM = (Deno.env.get("HUOS_MAIL_FROM") ?? "").trim(); // bijv. "Horeca United <pilot@horecaunited.nl>"
+const APP_URL = (Deno.env.get("HUOS_APP_URL") ?? "https://mijn.horecaunited.nl/").trim();
+const MAIL_ON = SEND && !!RESEND_KEY && !!MAIL_FROM;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ACTIONS = new Set(["invite", "resend", "revoke_invite", "block", "restore", "end"]);
 const BAN_FOREVER = "876000h"; // ~100 jaar; opheffen met "none"
@@ -37,6 +43,26 @@ function jwtClaim(token: string, key: string): unknown {
     const p = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
     return JSON.parse(atob(p + "=".repeat((4 - (p.length % 4)) % 4)))[key];
   } catch { return undefined; }
+}
+
+export function newToken(): string {
+  const b = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+export async function sha256Hex(s: string) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d), (x) => x.toString(16).padStart(2, "0")).join("");
+}
+export const inviteLink = (token: string) => APP_URL.replace(/\/?$/, "/") + "#uitnodiging=" + token;
+export async function sendInviteMail(to: string, link: string, company: string) {
+  const text = `Beste ondernemer,\n\nJe bent uitgenodigd voor de besloten pilot van HUOS, de digitale bedrijfsmanager van Horeca United${company ? " (voor " + company + ")" : ""}.\n\nOpen deze persoonlijke link om je account te activeren:\n${link}\n\nDe link is 7 dagen geldig en werkt één keer. Daarna kies je een eigen wachtwoord.\nIs de link verlopen? Open hem toch: je kunt dan met één klik een nieuwe uitnodiging aanvragen.\n\nHeb je deze uitnodiging niet verwacht? Dan kun je deze e-mail negeren.\n\nMet vriendelijke groet,\nHoreca United`;
+  const r = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + RESEND_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ from: MAIL_FROM, to: [to], subject: "Je persoonlijke uitnodiging voor de HUOS-pilot", text }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) throw Error("mail " + r.status);
 }
 
 async function findUserByEmail(email: string): Promise<{ id: string; confirmed: boolean } | null> {
@@ -96,32 +122,22 @@ Deno.serve(async (req) => {
   const email = String(p.data.email).toLowerCase();
   let userId: string | null = p.data.user_id ?? null;
 
-  const sendsMail = action === "invite" || action === "resend";
-  if (sendsMail && !SEND) {
-    return reply(409, { error: "Uitnodigingen versturen staat nog uit (HUOS_INVITE_SEND). Er is niets gewijzigd.", sent: false }, origin);
-  }
+  const invites = action === "invite" || action === "resend";
 
   try {
-    // 4. E-mail / account (vóór de statuswijziging, zodat een mislukte mail geen 'uitgenodigd' oplevert)
-    if (sendsMail) {
+    // 4. Uitnodiging: nieuw token van 7 dagen; oude open uitnodiging vervalt. Een eerder ingetrokken account weer toelaten.
+    let link = "";
+    if (invites) {
       if (!["draft", "revoked", "invited"].includes(p.data.status)) {
         return reply(409, { error: "Deze deelnemer kan nu niet worden uitgenodigd." }, origin);
       }
-      const existing = userId ? { id: userId, confirmed: true } : await findUserByEmail(email);
-      if (existing) {
-        userId = existing.id;
-        // Eerder ingetrokken uitnodiging: ban opheffen voordat er opnieuw wordt uitgenodigd
-        await db.auth.admin.updateUserById(existing.id, { ban_duration: "none" });
-      }
-      if (existing && existing.confirmed) {
-        // Bestaand, bevestigd account hergebruiken: inloglink, geen nieuw account
-        const r = await db.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: REDIRECT } });
-        if (r.error) throw Error("inloglink: " + r.error.status);
-      } else {
-        const r = await db.auth.admin.inviteUserByEmail(email, { redirectTo: REDIRECT });
-        if (r.error) throw Error("uitnodiging: " + r.error.status);
-        userId = r.data.user?.id ?? userId;
-      }
+      if (!userId) { const ex = await findUserByEmail(email); if (ex) userId = ex.id; }
+      if (userId) { const u = await db.auth.admin.updateUserById(userId, { ban_duration: "none" }); if (u.error) console.error("unban", u.error.status); }
+      const token = newToken();
+      const c = await db.rpc("huos_invitation_create", { p_participant: id, p_actor: actor, p_token_hash: await sha256Hex(token), p_delivery: MAIL_ON ? "email" : "link" });
+      if (c.error) return reply(409, { error: c.error.message }, origin);
+      link = inviteLink(token);
+      if (MAIL_ON) await sendInviteMail(email, link, String(body?.company ?? "").slice(0, 120));
     }
 
     // 5. Statusovergang (database bewaakt de toegestane volgorde en logt)
@@ -143,7 +159,8 @@ Deno.serve(async (req) => {
       const b = await db.auth.admin.updateUserById(userId, { ban_duration: "none" });
       if (b.error) console.error("unban", b.error.status);
     }
-    return reply(200, { ok: true, status: (t.data as { to?: string })?.to, sent: sendsMail, sessions_revoked: sessions }, origin);
+    // De link alleen teruggeven als er geen mail is verstuurd (handmatig versturen door de beheerder; één keer zichtbaar)
+    return reply(200, { ok: true, status: (t.data as { to?: string })?.to, sent: invites && MAIL_ON, link: invites && !MAIL_ON ? link : undefined, valid_days: invites ? 7 : undefined, sessions_revoked: sessions }, origin);
   } catch (e) {
     console.error("huos-invite", action, (e as Error).message);
     return reply(502, { error: "De actie kon niet worden uitgevoerd. Probeer het later opnieuw." }, origin);

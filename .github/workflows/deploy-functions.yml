@@ -15,6 +15,7 @@ on:
           - huos-mandate-pdf
           - huos-beer-intake
           - huos-invite
+          - huos-invite-redeem
           - extract-pdf
           - notify-proposal
           - send-upload-confirmation
