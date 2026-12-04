@@ -1,0 +1,172 @@
+mig=open('supabase/migrations/20261205010000_huos_pilot_readiness.sql').read()
+A='6d60467b-dbe8-462d-8216-227d65ab2d90'; B='97bbe279-9346-4a0c-94e8-44969da58124'
+ADM='bf03f295-9572-4101-b0e9-a7cc321e2ed6'; PAUL='25236ede-a126-45fa-85de-04bab6d286d1'
+OA='cdad7852-990b-49f7-a71f-60aa9deb1f75'; OB='aab54fda-a288-4a16-a326-1e9c0f6db7e9'
+DOCB='b401f637-49bc-465d-b4f8-1853e18b678b'; CONB='6c6ba06c-3fda-45f2-b064-874ee5f92a07'
+LEAD='aae48d27-a537-4841-80b1-d0f4b0da039f'; MAND='a322ae25-ae3a-4b49-a648-0e04101d1cc9'; COST='4b5b1ae2-559d-4a0e-85fa-17cd4ec2701c'
+helpers=r'''
+create function public.zz_su(u uuid, aal text default 'aal1') returns void language plpgsql as $f$ begin
+ perform set_config('request.jwt.claim.sub', coalesce(u::text,''), true);
+ perform set_config('request.jwt.claims', case when u is null then '{"role":"anon"}' else json_build_object('sub',u,'role','authenticated','aal',aal)::text end, true);
+ execute case when u is null then 'set local role anon' else 'set local role authenticated' end; end $f$;
+create function public.zz_ok(name text, expr text) returns text language plpgsql as $f$ declare b boolean; begin
+ execute 'select ('||expr||')::boolean' into b; return case when b then 'OK   ' else 'FAIL ' end||name;
+ exception when others then return 'ERR  '||name||' :: '||left(sqlerrm,90); end $f$;
+create function public.zz_none(name text, sqlq text) returns text language plpgsql as $f$ declare n bigint; begin
+ execute 'select count(*) from ('||sqlq||') z' into n; return case when n=0 then 'OK   '||name||' -> 0' else 'FAIL '||name||' ('||n||')' end;
+ exception when others then return 'OK   '||name||' -> '||left(sqlerrm,60); end $f$;
+create function public.zz_err(name text, stmt text) returns text language plpgsql as $f$ declare n bigint; begin
+ execute stmt; get diagnostics n = row_count;
+ return case when n = 0 and stmt ~* '^\s*(update|delete)' then 'OK   '||name||' -> 0 rijen' else 'FAIL '||name||' (geen fout, '||n||' rijen)' end;
+ exception when others then return 'OK   '||name||' -> '||left(sqlerrm,70); end $f$;
+grant execute on function public.zz_su(uuid,text), public.zz_ok(text,text), public.zz_err(text,text), public.zz_none(text,text) to anon, authenticated;
+'''
+L=[]
+def su(u,aal='aal1'): L.append(f"execute 'reset role'; perform public.zz_su({('null' if u is None else repr(u))+'::uuid'},'{aal}');")
+def rs(): L.append("execute 'reset role';")
+def ok(n,e): L.append("out:=out||E'\\n'||public.zz_ok("+q(n)+","+q(e)+");")
+def er(n,s): L.append("out:=out||E'\\n'||public.zz_err("+q(n)+","+q(s)+");")
+def raw(s): L.append(s)
+def q(s): return "'"+s.replace("'","''")+"'"
+def sec(t): L.append("out:=out||E'\\n## "+t.replace("'","''")+"';")
+cnt=lambda t,w: f"(select count(*) from {t} where {w})"
+# ---------------- 51 tenant tests (herhaling matrix 4 dec) ----------------
+sec('Klantscheiding (51 tests, na migratie)')
+su(A)
+for t,w in [('public.huos_pilot_organizations',f"id='{OB}'"),('public.huos_pilot_documents',f"organization_id='{OB}'"),('public.huos_pilot_contracts',f"organization_id='{OB}'"),('public.huos_pilot_entries',f"organization_id='{OB}'"),('public.huos_pilot_beer_scans',f"organization_id='{OB}'"),('public.huos_cost_lines',f"organization_id='{OB}'"),('public.huos_investments',f"organization_id='{OB}'"),('public.huos_customer_notices',f"organization_id='{OB}'")]:
+  ok(f'T: A leest {t.split(".")[1]} van B = 0', cnt(t,w)+'=0')
+for t in ['public.huos_beer_mandates','public.huos_mandate_signatures','public.huos_beer_leads','public.huos_beer_intake_submissions']:
+  ok(f'T: A leest {t.split(".")[1]} = 0', cnt(t,'true')+'=0')
+ok('T: A ziet bestanden van B = 0', cnt('storage.objects',f"bucket_id='huos-pilot-private' and name like '{B}/%'")+'=0')
+er('T: A wijzigt organisatie B', f"update public.huos_pilot_organizations set city='X' where id='{OB}'")
+er('T: A verwijdert contract B', f"delete from public.huos_pilot_contracts where organization_id='{OB}'")
+er('T: A verwijdert document B', f"delete from public.huos_pilot_documents where organization_id='{OB}'")
+er('T: A voegt document toe aan B', f"insert into public.huos_pilot_documents(organization_id,uploaded_by,storage_path,file_name,file_type,category,status) values ('{OB}','{A}','{B}/{OB}/x.pdf','x.pdf','application/pdf','invoice','received')")
+er('T: A uploadt in map van B', f"insert into storage.objects(bucket_id,name,owner) values ('huos-pilot-private','{B}/{OB}/x.pdf','{A}')")
+er('T: A uploadt onder B-ID in eigen org', f"insert into storage.objects(bucket_id,name,owner) values ('huos-pilot-private','{B}/{OA}/x.pdf','{A}')")
+er('T: A zet hash op document B', f"select public.huos_set_document_hash('{DOCB}','{'a'*64}')")
+er('T: A zet leverancier op document B', f"select public.huos_set_document_supplier('{DOCB}','X')")
+er('T: A markeert meldingen B gelezen', f"select public.huos_notice_mark_read('{OB}')")
+er('T: A vraagt voorstel voor B', f"select public.huos_request_proposal('{OB}',null,null,'x')")
+er('T: A markeert scan B gezien', f"select public.huos_beer_scan_seen('{OB}')")
+er('T: A medewerkerslijst', "select * from public.huos_staff_list()")
+er('T: A export leads', "select public.huos_beer_export_leads('test')")
+er('T: A machtiging goedkeuren', f"select public.huos_beer_mandate_decide('{MAND}','verified','x','x','x')")
+er('T: A melding publiceren', f"select public.huos_notice_publish('{OB}','info','x','{{}}'::jsonb,null,null,null,null)")
+er('T: A maakt zichzelf beheerder (functie)', f"select public.huos_staff_set_role('{A}','admin','all','{{}}','test reden')")
+er('T: A maakt zichzelf beheerder (tabel)', f"insert into public.huos_staff(user_id,role,scope,active) values ('{A}','admin','all',true)")
+ok('T: A eigen machtigingsoverzicht leeg/eigen', "coalesce((select (public.huos_my_mandate())::text),'null') in ('null','{}') or (select public.huos_my_mandate())::text not like '%"+OB+"%'")
+su(None)
+for n,s in [('documenten',"select 1 from public.huos_pilot_documents"),('organisaties',"select 1 from public.huos_pilot_organizations"),('scans',"select 1 from public.huos_pilot_beer_scans"),('machtigingsteksten',"select 1 from public.huos_mandate_texts")]:
+  L.append("out:=out||E'\\n'||public.zz_none("+q('T: anon '+n)+","+q(s)+");")
+er('T: anon functie-aanroep', f"select public.huos_request_proposal('{OB}',null,null,'x')")
+ok('T: anon bestanden = 0', cnt('storage.objects',"bucket_id='huos-pilot-private'")+'=0')
+su(B)
+ok('T: B ziet eigen 22 documenten', cnt('public.huos_pilot_documents',f"organization_id='{OB}'")+'=22')
+ok('T: B ziet eigen 22 bestanden', cnt('storage.objects',f"bucket_id='huos-pilot-private' and name like '{B}/%'")+'=22')
+ok('T: B ziet eigen 2 contracten', cnt('public.huos_pilot_contracts',f"organization_id='{OB}'")+'=2')
+su(A)
+ok('T: A ziet eigen 1 document', cnt('public.huos_pilot_documents',f"organization_id='{OA}'")+'=1')
+su(PAUL)
+ok('T: Paul ziet organisaties (2)', cnt('public.huos_pilot_organizations','true')+'=2')
+ok('T: Paul ziet documentlijst (23)', cnt('public.huos_pilot_documents','true')+'=23')
+ok('T: Paul downloadt geen bestanden', cnt('storage.objects',"bucket_id='huos-pilot-private'")+'=0')
+ok('T: Paul leest geen verzoeken', cnt('public.huos_beer_mandate_requests','true')+'=0')
+er('T: Paul wijzigt fase', f"select public.huos_beer_lead_set_stage('{LEAD}','closed','x')")
+er('T: Paul keurt machtiging goed', f"select public.huos_beer_mandate_decide('{MAND}','verified','x','x','x')")
+er('T: Paul kostenregel', f"select public.huos_cost_line_split_set('{COST}','[]'::jsonb)")
+er('T: Paul verzoek bijwerken', f"select public.huos_request_update('{MAND}','closed','x')")
+er('T: Paul export', "select public.huos_beer_export_leads('test')")
+er('T: Paul maakt zichzelf beheerder', f"select public.huos_staff_set_role('{PAUL}','admin','all','{{}}','test reden')")
+rs()
+# ---------------- new tests ----------------
+sec('Rechten nieuwe objecten')
+ok('N: backfill 2 actieve deelnemers', cnt('public.huos_pilot_participants',"status='active' and source='backfill'")+'=2')
+ok('N: anon geen schrijfrecht v1', "not has_table_privilege('anon','public.suppliers','insert') and not has_table_privilege('anon','public.benchmark_data','update') and not has_table_privilege('anon','public.categories','delete')")
+ok('N: anon leesrecht v1 blijft', "has_table_privilege('anon','public.suppliers','select')")
+ok('N: authenticated geen sessies intrekken', "not has_function_privilege('authenticated','public.huos_revoke_user_sessions(uuid)','execute')")
+ok('N: authenticated geen statusovergang', "not has_function_privilege('authenticated','public.huos_participant_transition(uuid,text,uuid,text,uuid)','execute')")
+ok('N: anon geen nieuwe RPC', "not has_function_privilege('anon','public.huos_feedback_submit(text,text,text)','execute') and not has_function_privilege('anon','public.huos_my_access()','execute')")
+ok('N: RLS aan op nieuwe tabellen', "(select bool_and(relrowsecurity) from pg_class where relname in ('huos_settings','huos_pilot_participants','huos_participant_events','huos_feedback','huos_legal_documents','huos_legal_acceptances'))")
+ok('N: alle SECURITY DEFINER met search_path', "not exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prosecdef and coalesce(array_to_string(p.proconfig,','),'') not like '%search_path%')")
+sec('MFA medewerkers')
+su(ADM); ok('M: admin zonder factor, vlag uit: toegang', "public.huos_staff_has('admin')")
+er('M: vlag aanzetten met aal1 geweigerd', "select public.huos_staff_mfa_set_required(true)")
+rs(); raw(f"insert into auth.mfa_factors (id,user_id,friendly_name,factor_type,status,created_at,updated_at) values (gen_random_uuid(),'{ADM}','t','totp','verified',now(),now());")
+su(ADM); ok('M: admin met factor + aal1: geen admin, geen klantdata', f"not public.huos_staff_has('admin') and not public.huos_staff_can_access_org('{OB}') and {cnt('public.huos_pilot_organizations','true')}=0 and {cnt('storage.objects',chr(39)+'x'+chr(39)+'='+chr(39)+'x'+chr(39)+' and bucket_id='+chr(39)+'huos-pilot-private'+chr(39))}=0")
+er('M: admin aal1 SECURITY DEFINER (staff_list) geweigerd', "select * from public.huos_staff_list()")
+er('M: admin aal1 SECURITY DEFINER (deelnemer opslaan) geweigerd', "select public.huos_participant_save(null,'x@y.nl','x',null,null,null)")
+su(ADM,'aal2'); ok('M: admin aal2: toegang', f"public.huos_staff_has('admin') and {cnt('public.huos_pilot_organizations','true')}=2")
+su(PAUL); ok('M: Paul vlag uit, geen factor: viewer', "public.huos_staff_has('viewer')")
+su(ADM,'aal2'); raw("perform public.huos_staff_mfa_set_required(true);")
+su(PAUL); ok('M: Paul vlag aan, aal1: niets', f"not public.huos_staff_has('viewer') and {cnt('public.huos_pilot_organizations','true')}=0 and {cnt('public.huos_beer_leads','true')}=0 and {cnt('public.huos_pilot_documents','true')}=0")
+er('M: Paul overzicht deelnemers geweigerd', "select * from public.huos_participants_overview()")
+su(PAUL,'aal2'); ok('M: Paul aal2: weer viewer', "public.huos_staff_has('viewer')")
+su(ADM,'aal2'); raw("perform public.huos_staff_mfa_set_required(false);")
+sec('Uitnodigen en toegang')
+su(ADM,'aal2')
+er('U: dubbel e-mailadres geweigerd', "select public.huos_participant_save(null,(select 'X'||'')||'',null,null,null,null)".replace("(select 'X'||'')||''","upper(current_setting('zz.ea'))"))
+er('U: medewerker als deelnemer geweigerd', "select public.huos_participant_save(null,current_setting('zz.eadm'),'x',null,null,null)")
+raw("pid := public.huos_participant_save(null,'nieuw.testje@example.com','Café Proef','Jan',null,'notitie');")
+ok('U: nieuwe deelnemer concept', "(select status from public.huos_pilot_participants where email='nieuw.testje@example.com')='draft'")
+su(PAUL,'aal2'); er('U: viewer kan geen deelnemer opslaan', "select public.huos_participant_save(null,'z@y.nl','x',null,null,null)")
+rs()
+raw(f"j := public.huos_participant_transition(pid,'invite','{ADM}',null,null);")
+ok('U: uitnodigen -> uitgenodigd', "(select status='invited' and invite_count=1 from public.huos_pilot_participants where email='nieuw.testje@example.com')")
+raw(f"j := public.huos_participant_transition(pid,'resend','{ADM}',null,null);")
+ok('U: opnieuw versturen telt', "(select invite_count=2 from public.huos_pilot_participants where email='nieuw.testje@example.com')")
+er('U: blokkeren zonder reden geweigerd', f"select public.huos_participant_transition((select id from public.huos_pilot_participants where email='nieuw.testje@example.com'),'block','{ADM}','',null)")
+raw(f"j := public.huos_participant_transition(pid,'revoke_invite','{ADM}','test',null);")
+ok('U: uitnodiging intrekken -> ingetrokken', "(select status from public.huos_pilot_participants where email='nieuw.testje@example.com')='revoked'")
+er('U: opnieuw versturen na intrekken geweigerd', f"select public.huos_participant_transition((select id from public.huos_pilot_participants where email='nieuw.testje@example.com'),'resend','{ADM}',null,null)")
+ok('U: gebeurtenissen gelogd (4)', "(select count(*) from public.huos_participant_events e join public.huos_pilot_participants p on p.id=e.participant_id where p.email='nieuw.testje@example.com')=4")
+sec('Ingetrokken toegang (geldig JWT)')
+raw(f"select id into did from public.huos_pilot_participants where user_id='{A}'; j := public.huos_participant_transition(did,'block','{ADM}','test blokkade',null);")
+su(A)
+ok('R: geblokkeerd: 0 organisaties/documenten/contracten/bestanden', f"{cnt('public.huos_pilot_organizations','true')}=0 and {cnt('public.huos_pilot_documents','true')}=0 and {cnt('public.huos_pilot_contracts','true')}=0 and {cnt('storage.objects','bucket_id='+chr(39)+'huos-pilot-private'+chr(39))}=0")
+ok('R: geblokkeerd: kosten/investeringen/meldingen/scans 0', f"{cnt('public.huos_investments','true')}=0 and {cnt('public.huos_customer_notices','true')}=0 and {cnt('public.huos_pilot_beer_scans','true')}=0 and {cnt('public.huos_pilot_entries','true')}=0")
+er('R: geblokkeerd: voorstel aanvragen', f"select public.huos_request_proposal('{OA}',null,null,'x')")
+er('R: geblokkeerd: feedback', "select public.huos_feedback_submit('idee','x','hallo daar')")
+er('R: geblokkeerd: organisatie bijwerken', f"update public.huos_pilot_organizations set city=city where id='{OA}'")
+er('R: geblokkeerd: document toevoegen', f"insert into public.huos_pilot_documents(organization_id,uploaded_by,storage_path,file_name,file_type,category,status) values ('{OA}','{A}','{A}/{OA}/x.pdf','x.pdf','application/pdf','invoice','received')")
+er('R: geblokkeerd: bestand uploaden', f"insert into storage.objects(bucket_id,name,owner) values ('huos-pilot-private','{A}/{OA}/x.pdf','{A}')")
+er('R: geblokkeerd: machtiging tekenen (via my_org_id)', "select public.huos_my_mandate_enable_from_scan()")
+ok('R: geblokkeerd: my_access meldt blocked', "(public.huos_my_access()->>'blocked')::boolean")
+er('R: geblokkeerd: voorwaarden accepteren geweigerd', "select public.huos_legal_accept(gen_random_uuid(),'accepted',null)")
+su(B); ok('R: B onaangetast', f"{cnt('public.huos_pilot_organizations','true')}=1 and {cnt('public.huos_pilot_documents','true')}=22")
+rs(); raw(f"j := public.huos_participant_transition(did,'restore','{ADM}',null,null);")
+su(A); ok('R: hersteld: A weer toegang, status actief', f"{cnt('public.huos_pilot_organizations','true')}=1 and {cnt('public.huos_pilot_documents','true')}=1 and (public.huos_my_access()->>'status')='active'")
+rs(); raw(f"j := public.huos_participant_transition(did,'end','{ADM}','pilot klaar',null);")
+su(A); ok('R: beëindigd: geen toegang', f"{cnt('public.huos_pilot_organizations','true')}=0")
+rs(); ok('R: beëindigd: gegevens blijven bewaard', f"{cnt('public.huos_pilot_organizations',chr(39)+OA+chr(39)+'=id::text')}=1 and {cnt('public.huos_pilot_documents','organization_id='+chr(39)+OA+chr(39))}=1")
+er('R: na beëindigen geen herstel', f"select public.huos_participant_transition('{'00000000-0000-0000-0000-000000000000'}','restore','{ADM}',null,null)")
+raw(f"begin perform public.huos_participant_transition(did,'restore','{ADM}',null,null); out:=out||E'\\nFAIL R: herstel na einde mogelijk'; exception when others then out:=out||E'\\nOK   R: herstel na einde geweigerd -> '||left(sqlerrm,60); end;")
+sec('Documenten (staff en klant)')
+su(ADM,'aal2'); ok('D: admin aal2 ziet bestanden B', cnt('storage.objects',f"bucket_id='huos-pilot-private' and name like '{B}/%'")+'=22')
+su(PAUL); ok('D: viewer ziet geen bestanden', cnt('storage.objects',"bucket_id='huos-pilot-private'")+'=0')
+su(B); ok('D: klant ziet eigen bestanden', cnt('storage.objects',f"bucket_id='huos-pilot-private' and name like '{B}/%'")+'=22')
+er('D: klant B kan niet in map A uploaden', f"insert into storage.objects(bucket_id,name,owner) values ('huos-pilot-private','{A}/{OA}/y.pdf','{B}')")
+sec('Juridische poort')
+su(ADM,'aal2'); raw("fid := public.huos_legal_save_draft('terms','0.1','Pilotvoorwaarden','tekst',true);")
+su(B); ok('J: concept: B houdt toegang en ziet concept niet', f"{cnt('public.huos_pilot_organizations','true')}=1 and {cnt('public.huos_legal_documents','true')}=0")
+su(ADM); er('J: publiceren met aal1 geweigerd', "select public.huos_legal_publish((select id from public.huos_legal_documents limit 1))")
+su(ADM,'aal2'); raw("perform public.huos_legal_publish(fid);")
+su(B); ok('J: gepubliceerd: B geen data tot akkoord', f"{cnt('public.huos_pilot_organizations','true')}=0 and (public.huos_my_access()->'legal_missing') ? 'terms'")
+er('J: verkeerde actie geweigerd', "select public.huos_legal_accept((select id from public.huos_legal_documents where status='published' limit 1),'consent_given',null)")
+raw("perform public.huos_legal_accept(fid,'accepted','test-ua');")
+ok('J: na akkoord toegang + versie en datum vastgelegd', f"{cnt('public.huos_pilot_organizations','true')}=1 and (select count(*) from public.huos_legal_acceptances where version='0.1' and kind='terms' and created_at is not null)=1")
+su(ADM,'aal2'); er('J: gepubliceerde versie niet wijzigbaar', "select public.huos_legal_save_draft('terms','0.1','x','y',true)")
+sec('Feedback')
+su(B); raw("fid := public.huos_feedback_submit('idee','dashboard','Graag een export');")
+ok('F: B ziet eigen feedback', cnt('public.huos_feedback','true')+'=1')
+rs(); raw(f"update public.huos_pilot_participants set status='active' where user_id='{A}';")
+su(A); raw("perform public.huos_legal_accept((select id from public.huos_legal_documents where status='published' and kind='terms'),'accepted',null);"); ok('F: A (na akkoord, met toegang) ziet feedback B niet', cnt('public.huos_feedback','true')+"=0 and "+cnt('public.huos_pilot_organizations','true')+'=1')
+su(ADM,'aal2'); ok('F: admin ziet feedback met juiste org', f"(select organization_id::text from public.huos_feedback where message='Graag een export')='{OB}'")
+su(PAUL); er('F: viewer kan niet afhandelen', "select public.huos_feedback_set((select id from public.huos_feedback limit 1),'seen',null)")
+su(ADM,'aal2'); raw("perform public.huos_feedback_set(fid,'done','opgepakt');"); ok('F: admin afgehandeld', "(select status from public.huos_feedback where message='Graag een export')='done'")
+rs()
+body=("do $dry$\ndeclare v int; b boolean; j jsonb; pid uuid; did uuid; t text; fid uuid; out text := '';\nbegin\n  execute $mig$"+mig+helpers+"$mig$;\n"
+ f"perform set_config('zz.ea',(select email from auth.users where id='{A}'),true); perform set_config('zz.eadm',(select email from auth.users where id='{ADM}'),true);\n"
+ +"\n".join(L)+"\n  raise exception 'PROEFRUN (teruggedraaid): %', out;\nend $dry$;")
+assert '$mig$' not in mig
+open('supabase/tests/pilot_readiness_dryrun.sql','w').write(body); print(len(body), sum(1 for x in L if 'zz_ok' in x or 'zz_err' in x or 'OK   R:' in x))
