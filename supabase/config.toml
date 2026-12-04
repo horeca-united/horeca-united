@@ -1,1 +1,27 @@
 project_id = "yyvzqnjumnpotawnrvfw"
+
+# JWT-controle per Edge Function, gelijk aan wat live draait (gecontroleerd 2026-12-05).
+# Zonder deze regels zet `supabase functions deploy` verify_jwt standaard AAN, wat de
+# openbare bierscan (huos-beer-intake) eerder brak. Elke functie die verify_jwt uit heeft,
+# controleert zelf herkomst en/of inlog in de code.
+
+[functions.huos-beer-intake]
+verify_jwt = false   # openbaar formulier; herkomstcontrole, rate limit, Turnstile; dicht tenzij HUOS_PUBLIC_SCAN=on
+
+[functions.huos-mandate-pdf]
+verify_jwt = true
+
+[functions.huos-invite]
+verify_jwt = true    # daarnaast: admin + aal2 in de code
+
+[functions.extract-pdf]
+verify_jwt = true
+
+[functions.notify-proposal]
+verify_jwt = true
+
+[functions.send-upload-confirmation]
+verify_jwt = true
+
+[functions.send-contract-reminders]
+verify_jwt = true

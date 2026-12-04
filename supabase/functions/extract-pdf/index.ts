@@ -4,6 +4,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY")!;
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 
 const GEMINI_URL =
   "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent";
@@ -48,20 +49,27 @@ Deno.serve(async (req: Request) => {
     return new Response("Unauthorized", { status: 401 });
   }
 
+  // Verifieer de JWT en haal het geverifieerde e-mailadres van de aanroeper op.
+  // Dit e-mailadres komt NOOIT uit de request body, alleen uit de geverifieerde sessie.
+  const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: authHeader } },
+  });
+  const { data: { user }, error: userErr } = await userClient.auth.getUser();
+  if (userErr || !user?.email) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  const callerEmail = user.email;
+
   const body = await req.json();
 
   // Accepteer zowel directe aanroep als Supabase database webhook (body.record)
   const record = body.record ?? body;
-  const { file_path, upload_id, email, name, force } = {
-    file_path: record.file_path,
-    upload_id: record.id ?? record.upload_id,
-    email: record.email,
-    name: record.name,
-    force: body.force === true, // admin-only: verwijder bestaande transacties en verwerk opnieuw
-  };
+  const file_path = record.file_path;
+  const upload_id = record.id ?? record.upload_id;
+  const force = body.force === true; // alleen toegestaan voor admins, zie check hieronder
 
-  if (!file_path || !email) {
-    return new Response(JSON.stringify({ error: "file_path en email zijn verplicht" }), {
+  if (!file_path || !upload_id) {
+    return new Response(JSON.stringify({ error: "file_path en upload_id zijn verplicht" }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
     });
@@ -75,6 +83,46 @@ Deno.serve(async (req: Request) => {
   }
 
   const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+
+  // Eigendomscontrole: het upload-record moet echt van de aanroepende gebruiker zijn.
+  // file_path en upload_id worden hier server-side geverifieerd tegen de database,
+  // nooit blind vertrouwd vanuit de request.
+  const { data: uploadRow, error: uploadRowErr } = await sb
+    .from("uploads")
+    .select("email, name, file_path")
+    .eq("id", upload_id)
+    .maybeSingle();
+
+  if (uploadRowErr || !uploadRow) {
+    return new Response(JSON.stringify({ error: "Upload niet gevonden" }), {
+      status: 404,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (uploadRow.email !== callerEmail || uploadRow.file_path !== file_path) {
+    return new Response(JSON.stringify({ error: "Dit bestand hoort niet bij de ingelogde gebruiker" }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const email = callerEmail;
+  const name = uploadRow.name ?? null;
+
+  // force=true (bestaande transacties verwijderen en herverwerken): alleen voor admins
+  if (force) {
+    const { data: adminRow } = await sb
+      .from("admin_users")
+      .select("email")
+      .eq("email", callerEmail)
+      .maybeSingle();
+    if (!adminRow) {
+      return new Response(JSON.stringify({ error: "Alleen admins mogen herverwerken" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+  }
 
   // Download PDF from Supabase Storage
   const { data: fileData, error: downloadError } = await sb.storage
@@ -172,19 +220,17 @@ Deno.serve(async (req: Request) => {
   }
 
   // Voorkom dubbele verwerking
-  if (upload_id) {
-    const { count } = await sb.from("transactions")
-      .select("id", { count: "exact", head: true })
-      .eq("upload_id", upload_id);
-    if (count && count > 0) {
-      if (!force) {
-        return new Response(JSON.stringify({ ok: true, skipped: true, reason: "Al verwerkt", existing: count }), {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      // force=true: verwijder bestaande transacties en verwerk opnieuw
-      await sb.from("transactions").delete().eq("upload_id", upload_id);
+  const { count } = await sb.from("transactions")
+    .select("id", { count: "exact", head: true })
+    .eq("upload_id", upload_id);
+  if (count && count > 0) {
+    if (!force) {
+      return new Response(JSON.stringify({ ok: true, skipped: true, reason: "Al verwerkt", existing: count }), {
+        headers: { "Content-Type": "application/json" },
+      });
     }
+    // force=true (admin-geverifieerd hierboven): verwijder bestaande transacties en verwerk opnieuw
+    await sb.from("transactions").delete().eq("upload_id", upload_id);
   }
 
   // Look up category IDs
@@ -239,12 +285,10 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // Mark extracted_data as processed if upload_id provided
-  if (upload_id) {
-    await sb.from("extracted_data")
-      .update({ processed_to_transactions: true, status: "processed" })
-      .eq("upload_id", upload_id);
-  }
+  // Mark extracted_data as processed
+  await sb.from("extracted_data")
+    .update({ processed_to_transactions: true, status: "processed" })
+    .eq("upload_id", upload_id);
 
   return new Response(JSON.stringify({ ok: true, inserted: toInsert.length }), {
     headers: { "Content-Type": "application/json" },

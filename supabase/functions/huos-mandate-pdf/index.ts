@@ -87,7 +87,11 @@ Deno.serve(async (req) => {
 
   // 3. Mag deze gebruiker dit? Eigenaar van de organisatie, of staff met toegang tot de organisatie.
   let actor = "klant";
-  if (uid !== ownerId) {
+  if (uid === ownerId) {
+    // Geblokkeerde/beëindigde deelnemer of nog niet geaccepteerde voorwaarden: geen toegang, ook niet met geldig JWT
+    const ok = await asUser.rpc("huos_customer_access_ok");
+    if (ok.error || ok.data !== true) return reply(403, { error: "Je hebt op dit moment geen toegang." }, origin);
+  } else {
     const [r1, r2] = await Promise.all([
       asUser.rpc("huos_staff_has", { p_min_role: "reviewer" }),
       asUser.rpc("huos_staff_can_access_org", { p_org: orgId }),
@@ -99,7 +103,8 @@ Deno.serve(async (req) => {
   // 4. Ondertekeningen zonder PDF
   const s = await db.from("huos_mandate_signatures")
     .select("id,kind,signer_name,signer_function,org_name,org_kvk,suppliers,periods,data_categories,text_version,text_rendered,text_sha256,method,signed_at,pdf_document_id")
-    .eq("mandate_id", mandateId).order("signed_at", { ascending: true }).limit(40);
+    .eq("mandate_id", mandateId).is("pdf_document_id", null) // eerst filteren, dan begrenzen
+    .order("signed_at", { ascending: true }).limit(40);
   if (s.error) { console.error("signatures", s.error.code); return reply(503, { error: "Tijdelijk niet beschikbaar." }, origin); }
   const todo = (s.data ?? []).filter((g) => !g.pdf_document_id);
   if (!todo.length) return reply(200, { ok: true, created: [], message: "Alle PDF's zijn er al." }, origin);
@@ -110,6 +115,8 @@ Deno.serve(async (req) => {
   const created: { signature_id: string; document_id: string }[] = [];
   const failed: string[] = [];
   for (const g of todo.slice(0, 10)) {
+    let path = "";
+    let docId = "";
     try {
       // Tekst moet nog exact overeenkomen met de vastgelegde vingerafdruk
       if ((await sha256Hex(g.text_rendered)) !== g.text_sha256) throw Error("vingerafdruk tekst klopt niet");
@@ -117,9 +124,9 @@ Deno.serve(async (req) => {
       const pdf = await buildMandatePdf(g as Signature, titles[g.text_version] || "Machtiging leveranciersgegevens", now);
       const hash = await sha256Hex(pdf);
       const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 15);
-      const path = `${ownerId}/${orgId}/machtigingen/${g.id}-${stamp}.pdf`;
+      path = `${ownerId}/${orgId}/machtigingen/${g.id}-${stamp}.pdf`;
       const up = await db.storage.from(BUCKET).upload(path, pdf, { contentType: "application/pdf", upsert: false });
-      if (up.error) throw Error("opslaan bestand: " + up.error.message);
+      if (up.error) { path = ""; throw Error("opslaan bestand: " + up.error.message); }
       const day = String(g.signed_at).slice(0, 10);
       const fileName = `Machtiging ${safeName(g.org_name)} ${day}${g.kind === "initial" ? "" : " aanvulling"}.pdf`;
       const d = await db.from("huos_pilot_documents").insert({
@@ -127,11 +134,13 @@ Deno.serve(async (req) => {
         file_type: "application/pdf", category: "mandate", status: "verified", content_hash: hash,
       }).select("id").single();
       if (d.error) throw Error("registratie document: " + d.error.code);
+      docId = d.data.id;
       // Eenmalig koppelen; de database staat later wijzigen niet toe.
       const u = await db.from("huos_mandate_signatures").update({ pdf_document_id: d.data.id, pdf_sha256: hash })
         .eq("id", g.id).is("pdf_document_id", null).select("id");
       if (u.error) throw Error("koppelen: " + u.error.code);
-      if (!u.data?.length) { failed.push(g.id); continue; } // tegelijk al door een andere aanroep gekoppeld
+      if (!u.data?.length) throw Error("al gekoppeld door gelijktijdige aanroep"); // opruimen hieronder, geen dubbele PDF
+      path = ""; docId = ""; // gekoppeld: niet meer opruimen
       await db.rpc("huos_mandate_log", {
         p_mandate: mandateId, p_event: "mandate_pdf_created", p_entity_id: g.id,
         p_details: { document_id: d.data.id, pdf_sha256: hash, by: actor, by_user: uid },
@@ -140,6 +149,15 @@ Deno.serve(async (req) => {
     } catch (e) {
       console.error("pdf failed", g.id, (e as Error).message);
       failed.push(g.id);
+      // Wees-bestand / dubbele registratie van deze aanroep opruimen (alleen wat deze aanroep zelf net maakte)
+      if (docId) {
+        const del = await db.from("huos_pilot_documents").delete().eq("id", docId).eq("category", "mandate");
+        if (del.error) console.error("cleanup doc", docId, del.error.code);
+      }
+      if (path) {
+        const rm = await db.storage.from(BUCKET).remove([path]);
+        if (rm.error) console.error("cleanup file", path, rm.error.message);
+      }
     }
   }
   if (!created.length && failed.length) return reply(500, { error: "De PDF kon niet worden gemaakt. Probeer het later opnieuw.", failed }, origin);
