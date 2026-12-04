@@ -57,7 +57,7 @@ td .s{display:block;color:var(--muted);font-size:12px;margin-top:2px}
 .form{display:grid;gap:8px;margin-top:8px}.form .row{display:flex;gap:8px;flex-wrap:wrap}.form .row>*{flex:1;min-width:120px}
 .form textarea{min-height:60px;resize:vertical}
 .msg{font-size:12px;margin-top:6px;min-height:16px}.badge{display:inline-block;background:var(--bad);color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;margin-left:4px;font-weight:600;vertical-align:1px}.newbox{border:1px solid #e3a33b;background:#fffaf0;border-radius:12px;padding:12px 14px;margin:0 0 16px;font-size:13px}.newbox li{margin:3px 0}.auto{background:#fff6e5!important;border-color:#e3a33b!important}.xbox{border:1px solid #e3d3a8;background:#fffaf0;border-radius:10px;padding:10px 12px;font-size:13px;margin-top:8px}.xbox ul{margin:6px 0 0 18px;padding:0}.xbox pre{white-space:pre-wrap;font-size:11px;max-height:220px;overflow:auto;background:#fff;border:1px solid var(--line,#e3e0d5);padding:8px;border-radius:6px}.doclist li{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.msg.err{color:var(--bad)}.msg.ok{color:var(--ok)}
-.timeline{list-style:none;margin:0;padding:0}.timeline li{padding:8px 0;border-bottom:1px solid #eef2ee;font-size:12px}.timeline li span{color:var(--muted);display:block}
+.timeline{list-style:none;margin:0;padding:0}.timeline li{padding:8px 0;border-bottom:1px solid #eef2ee;font-size:12px}.timeline li span{color:var(--muted);display:block}.timeline li span.chip{display:inline-block}
 .note{padding:9px 0;border-bottom:1px solid #eef2ee;font-size:13px;white-space:pre-wrap}.note span{display:block;color:var(--muted);font-size:11px;margin-bottom:3px}
 .gate a{color:var(--dark);font-weight:500}.gate{max-width:520px;margin:60px auto;text-align:center;padding:34px}.gate p{color:var(--muted);line-height:1.6}
 .hint{font-size:12px;color:var(--muted)}
@@ -78,7 +78,7 @@ td .s{display:block;color:var(--muted);font-size:12px;margin-top:2px}
 </div></header>
 <main id="app"><div class="gate card"><p>Laden…</p></div></main>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/vendor/supabase-js-2.120.0.js" integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV" crossorigin="anonymous"></script>
 <script>
 'use strict';
 /* ------------------------------------------------------------------
@@ -91,7 +91,8 @@ const KEY_SUPABASE='sb_publishable_QDvjBPDGIgrQNcSzEw2FZg_Yj6hfIgY';
 const params=new URLSearchParams(location.search);
 const RECOVERY=/type=recovery/.test(location.hash)||/type=recovery/.test(location.search);
 const LIVE_HOST=/(^|\.)vercel\.app$/.test(location.hostname)||location.hostname==='beheer.horecaunited.nl'||location.hostname==='localhost';
-const DEMO=params.has('demo')||!LIVE_HOST;
+/* Demo (fictieve gegevens) alleen lokaal of op een onbekende host; op productie- en previewdomeinen wordt ?demo genegeerd. */
+const DEMO=!LIVE_HOST||(params.has('demo')&&/^(localhost|127\.0\.0\.1)$/.test(location.hostname));
 const client=(!DEMO&&window.supabase)?window.supabase.createClient(URL_SUPABASE,KEY_SUPABASE,{auth:{storageKey:'huos-beheer-auth',persistSession:true,detectSessionInUrl:true}}):null;
 /* Eigen sessie, los van de klantomgeving: medewerker en testklant kunnen tegelijk ingelogd zijn in dezelfde browser. */
 const AUTH_REDIRECT=(()=>{try{const o=location.origin;if(/^https:\/\/((app|mijn|beheer)\.horecaunited\.nl|huos-v2-prive-pilot(-[a-z0-9-]+)?\.vercel\.app)$/.test(o))return o+'/'}catch(_){}return 'https://huos-v2-prive-pilot.vercel.app/'})();
@@ -141,6 +142,21 @@ function liveApi(){
  return {
   async session(){const {data}=await client.auth.getSession();return data.session?.user??null},
   async myRole(){return ok(await client.rpc('huos_staff_role'))},
+  async mfaStatus(){const r=await client.rpc('huos_staff_mfa_status');if(r.error){if(/PGRST202|42883|Could not find/i.test((r.error.code||'')+' '+(r.error.message||'')))return null;throw r.error}return r.data},
+  async mfaSetRequired(v){return ok(await client.rpc('huos_staff_mfa_set_required',{p_required:!!v}))},
+  async mfaFactors(){const {data,error}=await client.auth.mfa.listFactors();if(error)throw error;return data},
+  async mfaEnroll(){const f=await this.mfaFactors();for(const x of (f.all||[]).filter(x=>x.status!=='verified')){await client.auth.mfa.unenroll({factorId:x.id}).catch(()=>{})}
+   const {data,error}=await client.auth.mfa.enroll({factorType:'totp',friendlyName:'HUOS beheer '+new Date().toISOString().slice(0,16)});if(error)throw error;return data},
+  async mfaVerify(factorId,code){const {data,error}=await client.auth.mfa.challengeAndVerify({factorId,code});if(error)throw error;return data},
+  async participants(){return ok(await client.rpc('huos_participants_overview'))},
+  async participantSave(id,f){return ok(await client.rpc('huos_participant_save',{p_id:id||null,p_email:f.email,p_company:f.company,p_contact:f.contact,p_phone:f.phone,p_notes:f.notes}))},
+  async participantEvents(id){return ok(await client.from('huos_participant_events').select('event,from_status,to_status,note,created_at,actor_id').eq('participant_id',id).order('created_at',{ascending:false}).limit(50))},
+  async participantAction(id,action,reason){const r=await client.functions.invoke('huos-invite',{body:{participant_id:id,action,reason:reason||''}});if(r.error){let msg=r.error.message;try{const j=await r.error.context.json();if(j&&j.error)msg=j.error}catch(_){}throw new Error(msg)}return r.data},
+  async feedback(){return ok(await client.from('huos_feedback').select('id,organization_id,category,page,message,status,staff_note,created_at,handled_at').order('created_at',{ascending:false}).limit(300))},
+  async feedbackSet(id,st,note){return ok(await client.rpc('huos_feedback_set',{p_id:id,p_status:st,p_note:note||null}))},
+  async legalDocs(){return ok(await client.from('huos_legal_documents').select('id,kind,version,title,status,required,created_at,published_at,body_md').order('kind').order('created_at',{ascending:false}))},
+  async legalSave(f){return ok(await client.rpc('huos_legal_save_draft',{p_kind:f.kind,p_version:f.version,p_title:f.title,p_body:f.body,p_required:f.required}))},
+  async legalPublish(id){return ok(await client.rpc('huos_legal_publish',{p_document:id}))},
   async myStaffRow(uid){return ok(await client.from('huos_staff').select('role,scope,scope_values').eq('user_id',uid).maybeSingle())},
   async leads(){return ok(await client.from('huos_beer_lead_overview').select('*').order('submitted_at',{ascending:false}))},
   async transitions(){return ok(await client.from('huos_beer_stage_transitions').select('*'))},
@@ -230,7 +246,12 @@ function demoApi(){
  const T=[['new','contact_needed'],['new','awaiting_upload'],['new','mandate_pending'],['new','review_needed'],['new','closed'],['contact_needed','awaiting_upload'],['contact_needed','mandate_pending'],['contact_needed','review_needed'],['contact_needed','closed'],['awaiting_upload','document_received'],['awaiting_upload','contact_needed'],['awaiting_upload','closed'],['mandate_pending','document_received'],['mandate_pending','contact_needed'],['mandate_pending','closed'],['document_received','review_needed'],['document_received','awaiting_upload'],['document_received','closed'],['review_needed','ready_for_offer'],['review_needed','awaiting_upload'],['review_needed','contact_needed'],['review_needed','closed'],['ready_for_offer','offer_sent'],['ready_for_offer','review_needed'],['ready_for_offer','closed'],['offer_sent','customer'],['offer_sent','review_needed'],['offer_sent','closed'],['customer','closed'],['closed','contact_needed']].map(([f,t])=>({from_stage:f,to_stage:t,min_role:(f==='customer'||f==='closed')?'admin':'reviewer'}));
  const demoOnly=async()=>{throw new Error('Demo: in de demoversie wordt niets opgeslagen.')};
  return {
-  async session(){return {id:me,email:'hui@horecaunited.nl'}},async myRole(){return 'admin'},async myStaffRow(){return {role:'admin',scope:'all',scope_values:[]}},
+  async session(){return {id:me,email:'hui@horecaunited.nl'}},
+  async mfaStatus(){return {is_staff:true,required_global:false,has_factor:false,aal:'aal1',ok:true}},mfaSetRequired:demoOnly,async mfaFactors(){return {all:[],totp:[]}},mfaEnroll:demoOnly,mfaVerify:demoOnly,
+  async participants(){return DEMO_PARTS},participantSave:demoOnly,async participantEvents(){return [{event:'invite',from_status:'draft',to_status:'invited',created_at:'2026-12-01T10:00:00Z'},{event:'created',to_status:'draft',created_at:'2026-11-30T09:00:00Z'}]},participantAction:demoOnly,
+  async feedback(){return [{id:'f1',organization_id:'o-demo-1',category:'idee',page:'documents',message:'Kan ik ook een export naar Excel krijgen?',status:'new',created_at:'2026-12-03T12:00:00Z'}]},feedbackSet:demoOnly,
+  async legalDocs(){return [{id:'l1',kind:'terms',version:'0.1',title:'Pilotvoorwaarden HUOS',status:'draft',required:true,created_at:'2026-12-05T08:00:00Z',body_md:'Concepttekst'},{id:'l2',kind:'privacy',version:'0.1',title:'Privacyverklaring HUOS-pilot',status:'draft',required:true,created_at:'2026-12-05T08:00:00Z',body_md:'Concepttekst'}]},legalSave:demoOnly,legalPublish:demoOnly,
+async myRole(){return 'admin'},async myStaffRow(){return {role:'admin',scope:'all',scope_values:[]}},
   async leads(){return L},async transitions(){return T},async submission(id){return subs[id]},
   async notes(l){return notes[l]||[]},async verifications(l){return ver[l]||[]},async mandate(l){return mand[l]||null},async events(l){return ev(l)},
   async mandSuppliers(m){return msup[m]||[]},async mandRequests(){return []},async mandSignatures(){return []},mandPdf:demoOnly,revokeNoticeDone:demoOnly,async mandPeriods(){return []},async mandOverview(){return {ms:[],sups:[],reqs:[],pers:[],sigs:[]}},
@@ -262,6 +283,9 @@ async function boot(){
   S.user=await api.session();
   if(!S.user)return loginGate();
   if(RECOVERY&&!S.pwDone)return passwordView(true);
+  /* Tweede factor: zonder aal2 geeft de database een medewerker met factor (of bij verplichting) geen gegevens */
+  S.mfa=await api.mfaStatus().catch(()=>null);
+  if(S.mfa&&S.mfa.is_staff&&!S.mfa.ok){renderWho();return S.mfa.has_factor?mfaChallengeView():mfaEnrollView(true)}
   if(false)return gate('Log eerst in','Je bent niet ingelogd. Log in via de pilot met je zakelijke e-mailadres en open daarna dit beheerscherm opnieuw.',true);
   S.role=await api.myRole();
   if(!S.role){renderWho();return gate('Geen toegang','Dit account heeft geen interne rol bij Horeca United. Neem contact op met een beheerder als je denkt dat dit niet klopt.',false)}
@@ -288,10 +312,10 @@ function renderWho(){
 function render(){
  const nNew=newUploads().length;
  const nReq=(S.requests||[]).filter(r=>r.status==='new').length;
- const tabs=[['leads','Leads'+((S.beerAlerts||[]).length?` <span class="badge">${S.beerAlerts.length} bierscan</span>`:'')],['mand','Machtigingen'+(S.mandTodo?` <span class="badge">${S.mandTodo} actie</span>`:'')],['costs','Kosten'+(nNew?` <span class="badge">${nNew} nieuw</span>`:'')],['requests','Aanvragen'+(nReq?` <span class="badge">${nReq} nieuw</span>`:'')]].concat(S.role==='admin'?[['staff','Medewerkers'],['log','Logboek']]:[]);
+ const tabs=[['leads','Leads'+((S.beerAlerts||[]).length?` <span class="badge">${S.beerAlerts.length} bierscan</span>`:'')],['mand','Machtigingen'+(S.mandTodo?` <span class="badge">${S.mandTodo} actie</span>`:'')],['costs','Kosten'+(nNew?` <span class="badge">${nNew} nieuw</span>`:'')],['requests','Aanvragen'+(nReq?` <span class="badge">${nReq} nieuw</span>`:'')],['part','Pilotdeelnemers'+(S.fbNew?` <span class="badge">${S.fbNew} feedback</span>`:'')]].concat(S.role==='admin'?[['staff','Medewerkers'],['log','Logboek']]:[]);
  $('#app').innerHTML=`<div class="tabs">${tabs.map(([k,v])=>`<button class="tab ${S.tab===k?'on':''}" data-tab="${k}">${v}</button>`).join('')}</div><div id="view"></div>`;
  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;S.sel=null;render()});
- if(S.tab==='leads')renderLeads();else if(S.tab==='mand')renderMandates();else if(S.tab==='costs')renderCosts();else if(S.tab==='requests')renderRequests();else if(S.tab==='staff')renderStaff();else renderLog();
+ if(S.tab==='leads')renderLeads();else if(S.tab==='mand')renderMandates();else if(S.tab==='costs')renderCosts();else if(S.tab==='requests')renderRequests();else if(S.tab==='staff')renderStaff();else if(S.tab==='part')renderParticipants();else renderLog();
 }
 
 /* ---------- Leads ---------- */
@@ -443,6 +467,7 @@ function mandRows(d){const now=new Date(),leadName=id=>((S.leads||[]).find(x=>x.
     else if(m.status==='pending')todo.push('Bevoegdheid controleren');
     if(!v3)todo.push('Oude versie: klant laten tekenen (nieuwe machtiging)');
     if(v3&&!m.organization_id)todo.push('Koppelen aan pilotklant (voor PDF)');
+    if(v3&&d.sigs&&!sigs.some(g=>(g.suppliers||[]).some(y=>String(y.name).toLowerCase()===x.supplier_name.toLowerCase())))todo.push('Ondertekening ontbreekt');
     if(v3&&sigs.some(g=>(g.suppliers||[]).some(y=>String(y.name).toLowerCase()===x.supplier_name.toLowerCase())&&!g.pdf_document_id))todo.push('PDF ontbreekt');
     if(x.name_check==='to_verify')todo.push('Naam leverancier controleren');
     if(d.reqs&&m.status==='verified'&&!exp&&x.name_check==='ok'&&(!req||['answered','declined','cancelled'].includes(req.status))&&!(req&&req.status==='answered'))todo.push('Verzoek opstellen');
@@ -1585,7 +1610,8 @@ async function renderStaff(){
  $('#view').innerHTML='<p class="hint">Laden…</p>';
  try{
   const [list,audit]=await Promise.all([api.staffList(),api.staffAudit()]);S.staff=list||[];
-  $('#view').innerHTML=`<h1>Medewerkers en rechten</h1><p class="sub">Alleen beheerders zien deze pagina. Rollen kunnen alleen aan bevestigde @horecaunited.nl-accounts worden gegeven; elke wijziging wordt gelogd.</p>
+  const mfaCard=await mfaAdminCard();
+  $('#view').innerHTML=`${mfaCard}<h1>Medewerkers en rechten</h1><p class="sub">Alleen beheerders zien deze pagina. Rollen kunnen alleen aan bevestigde @horecaunited.nl-accounts worden gegeven; elke wijziging wordt gelogd.</p>
   <div class="card" style="overflow:auto"><table><thead><tr><th>Account</th><th>Rol</th><th>Bereik</th><th>Status</th><th class="hide-m">Laatst ingelogd</th><th></th></tr></thead><tbody>
   ${S.staff.map(s=>`<tr style="cursor:default"><td>${esc(s.email)}${s.user_id===S.user.id?' <span class="chip c-info">jij</span>':''}</td><td>${esc(ROLE[s.role]||s.role)}</td><td>${esc(SCOPE[s.scope]||s.scope)}${(s.scope_values||[]).length?': '+esc(s.scope_values.join(', ')):''}</td><td>${s.active?chip(['Actief','c-ok']):chip(['Ingetrokken','c-grey'])}</td><td class="hide-m">${fmtDT(s.last_sign_in_at)}</td><td>${s.active&&s.user_id!==S.user.id?`<button class="btn small" data-rev="${esc(s.user_id)}">Intrekken</button>`:''}</td></tr>`).join('')}
   </tbody></table></div>
@@ -1594,6 +1620,8 @@ async function renderStaff(){
    <div class="row"><input id="ruid" placeholder="Gebruikers-ID (uuid)"><select id="rrole"><option value="viewer">Alleen-lezen</option><option value="reviewer">Beoordelaar</option><option value="admin">Beheerder</option></select><select id="rscope"><option value="assigned">Alleen toegewezen leads</option><option value="all">Alle leads</option><option value="region">Regio</option></select><input id="rvals" placeholder="Regio's (komma-gescheiden)"></div>
    <input id="rreason" placeholder="Reden (verplicht, komt in het logboek)"><button class="btn primary" id="rgo">Opslaan</button><div class="msg" id="rmsg"></div></div></div>
   <h3>Logboek rechten</h3><div class="card"><ul class="timeline" style="padding:0 16px">${(audit||[]).map(a=>`<li><span>${fmtDT(a.created_at)} · door ${a.actor_kind==='database'?'database/migratie':esc(staffEmail(a.actor_id))}</span>${esc(a.action)} — ${esc(staffEmail(a.target_user))}: ${esc(a.old_value?(a.old_value.role+'/'+a.old_value.scope+' → '):'')}${esc(a.new_value?(a.new_value.role+'/'+a.new_value.scope):'')}${a.reason?' — '+esc(a.reason):''}</li>`).join('')||'<li>Geen regels.</li>'}</ul></div>`;
+  if($('#mfaSetup2'))$('#mfaSetup2').onclick=()=>mfaEnrollView(false);
+  if($('#mfareq'))$('#mfareq').onclick=async()=>{const on=!S.mfa.required_global;if(!confirm(on?'Tweede factor verplicht maken voor alle medewerkers? Medewerkers zonder factor moeten er bij de volgende keer inloggen eerst een instellen.':'Verplichting uitzetten? Medewerkers die al een factor hebben, blijven die gebruiken.'))return;const m=$('#mfareqmsg');try{await api.mfaSetRequired(on);S.mfa=await api.mfaStatus();renderStaff()}catch(e){m.className='msg err';m.textContent=errText(e)}};
   document.querySelectorAll('[data-rev]').forEach(b=>b.onclick=async()=>{const reason=prompt('Reden voor intrekken (verplicht):');if(!reason)return;try{await api.revoke(b.dataset.rev,reason);renderStaff()}catch(e){alert(errText(e))}});
   $('#rgo').onclick=async()=>{const m=$('#rmsg');m.className='msg';try{const vals=$('#rvals').value.split(',').map(x=>x.trim()).filter(Boolean);await api.setRole($('#ruid').value.trim(),$('#rrole').value,$('#rscope').value,$('#rscope').value==='region'?vals:[],$('#rreason').value.trim());m.className='msg ok';m.textContent='Opgeslagen.';renderStaff()}catch(e){m.className='msg err';m.textContent=errText(e)}};
  }catch(e){$('#view').innerHTML=`<p class="msg err">${esc(errText(e))}</p>`}
@@ -1608,6 +1636,143 @@ async function renderLog(){
   <div class="card"><table><thead><tr><th>Wanneer</th><th>Wie</th><th>Lead</th><th>Actie</th></tr></thead><tbody>${(evs||[]).map(e=>`<tr style="cursor:default"><td>${fmtDT(e.created_at)}</td><td>${e.actor_id?esc(staffEmail(e.actor_id)):'systeem'}</td><td>${e.lead_id?esc(name(e.lead_id)):'—'}</td><td>${esc(eventText(e))}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Geen gebeurtenissen.</td></tr>'}</tbody></table></div>`;
  }catch(e){$('#view').innerHTML=`<p class="msg err">${esc(errText(e))}</p>`}
 }
+
+/* ---------- Tweede factor (MFA) voor medewerkers ---------- */
+/* De database dwingt aal2 af (huos_staff_has e.d.); deze schermen helpen alleen bij instellen en inloggen. */
+function mfaChallengeView(){
+ $('#app').innerHTML=`<div class="gate card"><h1>Tweede factor</h1><p>Open je authenticator-app en vul de 6-cijferige code in voor <b>HUOS beheer</b>.</p>
+ <div class="form" style="text-align:left"><input id="mfacode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"><button class="btn primary" id="mfago">Bevestigen</button><div class="msg" id="mfamsg"></div></div>
+ <p class="hint">Telefoon kwijt? Een andere beheerder of de Supabase-eigenaar kan je factor resetten (zie stappenplan).</p></div>`;
+ const go=async()=>{const m=$('#mfamsg'),c=$('#mfacode').value.replace(/\s/g,'');if(!/^\d{6}$/.test(c)){m.className='msg err';m.textContent='Vul de 6 cijfers in.';return}
+  $('#mfago').disabled=true;m.className='msg';m.textContent='Bezig…';
+  try{const f=await api.mfaFactors();const t=(f.totp||[])[0];if(!t)throw new Error('Geen tweede factor gevonden.');await api.mfaVerify(t.id,c);S.user=null;await boot()}catch(e){m.className='msg err';m.textContent=/invalid|expired/i.test(errText(e))?'Code klopt niet of is verlopen. Probeer de nieuwste code.':errText(e);$('#mfago').disabled=false}};
+ $('#mfago').onclick=go;$('#mfacode').onkeydown=ev=>{if(ev.key==='Enter')go()};setTimeout(()=>$('#mfacode')&&$('#mfacode').focus(),30);
+}
+async function mfaEnrollView(required){
+ $('#app').innerHTML='<p class="hint">Tweede factor voorbereiden…</p>';
+ let en;try{en=await api.mfaEnroll()}catch(e){$('#app').innerHTML=`<div class="gate card"><h1>Tweede factor</h1><p class="msg err">${esc(errText(e))}</p>${required?'':'<button class="btn" id="mfacancel">Terug</button>'}</div>`;if($('#mfacancel'))$('#mfacancel').onclick=()=>render();return}
+ const qr=String(en.totp&&en.totp.qr_code||''),secret=String(en.totp&&en.totp.secret||'');
+ $('#app').innerHTML=`<div class="gate card" style="max-width:560px"><h1>Tweede factor instellen</h1>
+ <p>${required?'Voor het beheerscherm is een tweede factor verplicht.':'Beveilig je beheeraccount met een tweede factor. Binnenkort wordt dit verplicht.'} Gebruik een authenticator-app (bijv. Microsoft Authenticator, Google Authenticator of 1Password).</p>
+ <ol style="text-align:left;font-size:14px;line-height:1.7"><li>Scan de QR-code met je app.</li><li>Lukt scannen niet? Voer deze sleutel handmatig in: <code style="word-break:break-all">${esc(secret)}</code></li><li>Vul de 6-cijferige code uit de app in.</li></ol>
+ ${/^data:image\//.test(qr)?`<p><img src="${esc(qr)}" alt="QR-code voor authenticator-app" width="200" height="200" style="background:#fff;padding:8px;border-radius:8px"></p>`:''}
+ <div class="form" style="text-align:left"><input id="mfacode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"><button class="btn primary" id="mfago">Activeren</button>${required?'':'<button class="btn" id="mfacancel">Later</button>'}<div class="msg" id="mfamsg"></div></div></div>`;
+ if($('#mfacancel'))$('#mfacancel').onclick=()=>render();
+ const go=async()=>{const m=$('#mfamsg'),c=$('#mfacode').value.replace(/\s/g,'');if(!/^\d{6}$/.test(c)){m.className='msg err';m.textContent='Vul de 6 cijfers in.';return}
+  $('#mfago').disabled=true;m.className='msg';m.textContent='Bezig…';
+  try{await api.mfaVerify(en.id,c);m.className='msg ok';m.textContent='Tweede factor actief. Voortaan vraagt het beheerscherm na het inloggen om een code.';setTimeout(()=>{S.user=null;boot()},1200)}catch(e){m.className='msg err';m.textContent=/invalid|expired/i.test(errText(e))?'Code klopt niet of is verlopen. Probeer de nieuwste code.':errText(e);$('#mfago').disabled=false}};
+ $('#mfago').onclick=go;$('#mfacode').onkeydown=ev=>{if(ev.key==='Enter')go()};
+}
+function mfaBanner(){if(!S.mfa||!S.mfa.is_staff||S.mfa.has_factor)return '';return `<div class="card" style="padding:12px 16px;margin-bottom:12px;border-color:#e3c98f;background:#fffaf0"><b>Beveilig je account.</b> Stel een tweede factor (authenticator-app) in. Zonder tweede factor kun je straks niet meer bij het beheerscherm. <button class="btn small primary" id="mfaSetup" style="margin-left:8px">Nu instellen</button></div>`}
+
+/* ---------- Pilotdeelnemers ---------- */
+const PST={draft:['Concept','c-grey'],invited:['Uitgenodigd','c-info'],active:['Actief','c-ok'],blocked:['Geblokkeerd','c-warn'],ended:['Beëindigd','c-bad'],revoked:['Uitnodiging ingetrokken','c-grey']};
+const FBC={idee:'Idee',fout:'Fout',vraag:'Vraag',algemeen:'Algemeen'};
+const FBS={new:['Nieuw','c-warn'],seen:['Gezien','c-info'],done:['Afgehandeld','c-ok']};
+const PEV={created:'Aangemaakt',updated:'Gegevens gewijzigd',invite:'Uitgenodigd',resend:'Uitnodiging opnieuw verstuurd',revoke_invite:'Uitnodiging ingetrokken',block:'Tijdelijk geblokkeerd',restore:'Hersteld',end:'Deelname beëindigd',first_login:'Eerste keer ingelogd'};
+const LEGK={terms:'Pilotvoorwaarden',privacy:'Privacyverklaring'};
+const DEMO_PARTS=[
+ {id:'p-demo-1',email:'eigenaar@bistro-voorbeeld.nl',company_name:'Bistro Voorbeeld',contact_name:'Sanne',phone:null,status:'active',organization_id:'o-demo-1',organization_name:'Bistro Voorbeeld',invite_count:1,invited_at:'2026-11-28T09:00:00Z',last_invite_at:'2026-11-28T09:00:00Z',activated_at:'2026-11-28T12:00:00Z',last_sign_in_at:'2026-12-04T18:00:00Z',last_seen_at:'2026-12-04T18:10:00Z',email_confirmed:true,profile_pct:70,documents:6,contracts:3,mandate_status:'verified',feedback_open:1,internal_notes:'Gesprek gepland in januari',legal_missing:[],created_at:'2026-11-27T09:00:00Z'},
+ {id:'p-demo-2',email:'info@cafe-proef.nl',company_name:'Café Proef',contact_name:'Jan',phone:'06-00000000',status:'invited',organization_id:null,organization_name:null,invite_count:2,invited_at:'2026-12-01T09:00:00Z',last_invite_at:'2026-12-03T09:00:00Z',activated_at:null,last_sign_in_at:null,last_seen_at:null,email_confirmed:false,profile_pct:0,documents:0,contracts:0,mandate_status:null,feedback_open:0,internal_notes:'',legal_missing:[],created_at:'2026-12-01T08:00:00Z'},
+ {id:'p-demo-3',email:'kok@eetcafe-test.nl',company_name:'Eetcafé Test',contact_name:null,phone:null,status:'draft',organization_id:null,organization_name:null,invite_count:0,profile_pct:0,documents:0,contracts:0,feedback_open:0,legal_missing:[],created_at:'2026-12-04T08:00:00Z'}];
+async function renderParticipants(){
+ const v=$('#view');v.innerHTML='<p class="hint">Pilotdeelnemers laden…</p>';
+ try{if(!S.orgs)S.orgs=await api.orgs().catch(()=>[])||[];const [p,f,l]=await Promise.all([api.participants(),api.feedback().catch(()=>[]),S.role==='admin'?api.legalDocs().catch(()=>[]):Promise.resolve([])]);S.parts=p||[];S.fb=f||[];S.legal=l||[]}
+ catch(e){v.innerHTML=`<p class="msg err">${/PGRST202|Could not find|does not exist/i.test(errText(e))?'Deze functie is nog niet geactiveerd in de database (migratie pilot-readiness).':esc(errText(e))}</p>`;return}
+ const nfb=(S.fb||[]).filter(x=>x.status==='new').length;if(nfb!==S.fbNew){S.fbNew=nfb;render();return}
+ drawParticipants();
+}
+function partRows(){const f=S.pf||'all',q=(S.pq||'').trim().toLowerCase();
+ return (S.parts||[]).filter(p=>(f==='all'||p.status===f||(f==='attention'&&(p.feedback_open>0||(p.legal_missing||[]).length||(p.status==='active'&&p.profile_pct<60))))&&(!S.pinc||p.profile_pct<60)&&(!q||[p.company_name,p.organization_name,p.email,p.contact_name].some(x=>String(x||'').toLowerCase().includes(q))))}
+function drawParticipants(){
+ const v=$('#view');if(!v)return;const rows=partRows(),all=S.parts||[],adm=S.role==='admin';
+ const cnt=k=>k==='all'?all.length:k==='attention'?all.filter(p=>p.feedback_open>0||(p.legal_missing||[]).length||(p.status==='active'&&p.profile_pct<60)).length:all.filter(p=>p.status===k).length;
+ const meter=n=>`<span title="${n}% ingevuld" style="display:inline-block;width:60px;height:6px;border-radius:6px;background:#e3eae3;vertical-align:middle"><i style="display:block;height:6px;border-radius:6px;width:${Math.max(0,Math.min(100,n))}%;background:${n>=70?'#2f8253':n>=40?'#c48a1a':'#b42318'}"></i></span> <small>${n}%</small>`;
+ v.innerHTML=`${mfaBanner()}<div class="card" style="padding:18px 20px"><div class="row" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><h2 style="margin:0 0 4px">Pilotdeelnemers</h2><p class="hint" style="margin:0">Wie doet mee, hoe ver is het profiel, en wat vraagt aandacht. Uitnodigen, blokkeren en beëindigen kan alleen een beheerder met tweede factor. Gegevens worden nooit automatisch verwijderd.</p></div>${adm?'<button class="btn primary" id="pnew">Nieuwe deelnemer</button>':''}</div>
+ <div class="row" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">${[['all','Alle'],['attention','Aandacht nodig'],['invited','Uitgenodigd'],['active','Actief'],['draft','Concept'],['blocked','Geblokkeerd'],['ended','Beëindigd'],['revoked','Ingetrokken']].map(([k,l])=>`<button class="btn small ${(S.pf||'all')===k?'primary':''}" data-pf="${k}">${l} (${cnt(k)})</button>`).join('')}
+ <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pinc" ${S.pinc?'checked':''} style="width:auto"> Profiel &lt; 60%</label><input id="pq" placeholder="Zoek bedrijf, naam of e-mail" value="${esc(S.pq||'')}" style="flex:1;min-width:180px"></div>
+ <div id="pform"></div>
+ ${rows.length?`<div style="overflow:auto"><table class="t"><thead><tr><th>Bedrijf</th><th>Contact</th><th>Status</th><th>Profiel</th><th class="hide-m">Docs</th><th class="hide-m">Contracten</th><th class="hide-m">Machtiging</th><th>Feedback</th><th class="hide-m">Laatst actief</th></tr></thead><tbody>${rows.map(p=>`<tr data-pid="${esc(p.id)}" style="cursor:pointer${S.psel===p.id?';background:#f1f7f2':''}">
+  <td><b>${esc(p.organization_name||p.company_name||'—')}</b>${(p.legal_missing||[]).length?' <span class="chip c-warn">voorwaarden open</span>':''}</td>
+  <td><small>${esc(p.contact_name||'')}${p.contact_name?'<br>':''}${esc(p.email)}</small></td>
+  <td>${chip(PST[p.status])}</td><td>${p.organization_id?meter(p.profile_pct||0):'<small>nog geen profiel</small>'}</td>
+  <td class="hide-m">${p.documents||0}</td><td class="hide-m">${p.contracts||0}</td><td class="hide-m">${p.mandate_status?chip(MANDATE[p.mandate_status]||[p.mandate_status,'c-grey']):'<small>—</small>'}</td>
+  <td>${p.feedback_open?`<span class="badge">${p.feedback_open}</span>`:'<small>—</small>'}</td><td class="hide-m"><small>${fmtDT(p.last_seen_at||p.last_sign_in_at)}</small></td></tr>`).join('')}</tbody></table></div>`:'<p class="hint">Geen deelnemers in deze selectie.</p>'}
+ </div><div id="pdetail"></div>
+ <div class="card" style="padding:18px 20px;margin-top:14px"><h3 style="margin:0 0 6px">Feedback uit de klantomgeving</h3><p class="hint">Alleen zichtbaar voor medewerkers met toegang tot het bedrijf.</p>${fbList(S.fb||[],true)}</div>
+ ${adm?legalAdmin():''}`;
+ v.querySelectorAll('[data-pf]').forEach(b=>b.onclick=()=>{S.pf=b.dataset.pf;drawParticipants()});
+ $('#pinc').onchange=e=>{S.pinc=e.target.checked;drawParticipants()};
+ $('#pq').oninput=e=>{S.pq=e.target.value;clearTimeout(S.pqT);S.pqT=setTimeout(()=>{const pos=e.target.selectionStart;drawParticipants();const i=$('#pq');if(i){i.focus();i.setSelectionRange(pos,pos)}},250)};
+ v.querySelectorAll('tr[data-pid]').forEach(tr=>tr.onclick=()=>{S.psel=S.psel===tr.dataset.pid?null:tr.dataset.pid;drawParticipants()});
+ if($('#pnew'))$('#pnew').onclick=()=>partForm(null);
+ if($('#mfaSetup'))$('#mfaSetup').onclick=()=>mfaEnrollView(false);
+ bindFb(v);if(adm)bindLegal();
+ if(S.psel&&all.find(p=>p.id===S.psel))partDetail(all.find(p=>p.id===S.psel));
+}
+function fbList(list,showOrg){if(!list.length)return '<p class="hint">Nog geen feedback.</p>';const can=S.role==='admin'||S.role==='reviewer';
+ return `<ul class="timeline" style="padding:0">${list.map(f=>`<li style="padding:10px 0;border-bottom:1px solid var(--line,#e3e0d5)"><span>${fmtDT(f.created_at)} · ${esc(FBC[f.category]||f.category)}${showOrg?' · '+esc(orgName(f.organization_id)||'—'):''}${f.page?' · scherm '+esc(f.page):''} ${chip(FBS[f.status])}</span><div style="white-space:pre-wrap;margin:4px 0">${esc(f.message)}</div>${f.staff_note?`<small>Notitie: ${esc(f.staff_note)}</small>`:''}
+ ${can&&f.status!=='done'?`<div class="row" style="display:flex;gap:6px;margin-top:6px">${f.status==='new'?`<button class="btn small" data-fbs="${esc(f.id)}:seen">Gezien</button>`:''}<button class="btn small primary" data-fbs="${esc(f.id)}:done">Afgehandeld</button></div>`:''}</li>`).join('')}</ul>`}
+function bindFb(root){root.querySelectorAll('[data-fbs]').forEach(b=>b.onclick=async ev=>{ev.stopPropagation();const [id,st]=b.dataset.fbs.split(':');const note=st==='done'?(prompt('Korte notitie (optioneel), bijv. wat er is gedaan:')||''):'';b.disabled=true;try{await api.feedbackSet(id,st,note);S.fb=await api.feedback();S.fbNew=(S.fb||[]).filter(x=>x.status==='new').length;render()}catch(e){alert(errText(e));b.disabled=false}})}
+function partForm(p){
+ const box=$('#pform');if(!box)return;const draft=!p||p.status==='draft';
+ box.innerHTML=`<div class="card" style="padding:14px 16px;margin:8px 0;background:#f7faf7"><h3 style="margin:0 0 8px">${p?'Deelnemer bewerken':'Nieuwe deelnemer'}</h3><div class="form" style="text-align:left">
+ <div class="row" style="display:flex;flex-wrap:wrap;gap:8px"><input id="pfemail" type="email" placeholder="E-mailadres (inlog)" value="${esc(p?p.email:'')}" ${draft?'':'disabled title="Na uitnodigen niet meer te wijzigen"'} style="flex:1;min-width:220px"><input id="pfcomp" placeholder="Bedrijfsnaam" value="${esc(p?p.company_name||'':'')}" style="flex:1;min-width:180px"></div>
+ <div class="row" style="display:flex;flex-wrap:wrap;gap:8px"><input id="pfcont" placeholder="Contactpersoon" value="${esc(p?p.contact_name||'':'')}" style="flex:1;min-width:180px"><input id="pfphone" placeholder="Telefoon (optioneel)" value="${esc(p?p.phone||'':'')}" style="flex:1;min-width:140px"></div>
+ <textarea id="pfnotes" placeholder="Interne notities (alleen zichtbaar voor medewerkers)" style="min-height:70px">${esc(p?p.internal_notes||'':'')}</textarea>
+ <div class="row" style="display:flex;gap:8px"><button class="btn primary" id="pfsave">Opslaan</button><button class="btn" id="pfcancel">Annuleren</button></div><div class="msg" id="pfmsg"></div>
+ <p class="hint">Opslaan verstuurt nog geen e-mail. Bestaat er al een account of bedrijfsprofiel met dit e-mailadres, dan wordt dat gekoppeld in plaats van een nieuw account te maken.</p></div></div>`;
+ $('#pfcancel').onclick=()=>{box.innerHTML=''};
+ $('#pfsave').onclick=async()=>{const m=$('#pfmsg');m.className='msg';m.textContent='Bezig…';$('#pfsave').disabled=true;
+  try{const id=await api.participantSave(p?p.id:null,{email:$('#pfemail').value.trim(),company:$('#pfcomp').value.trim(),contact:$('#pfcont').value.trim(),phone:$('#pfphone').value.trim(),notes:$('#pfnotes').value});S.psel=id||(p&&p.id)||null;await renderParticipants()}
+  catch(e){m.className='msg err';m.textContent=errText(e);$('#pfsave').disabled=false}};
+}
+async function partDetail(p){
+ const box=$('#pdetail');if(!box)return;const adm=S.role==='admin';
+ const acts=!adm?[]:({draft:[['invite','Uitnodiging versturen','primary']],revoked:[['invite','Opnieuw uitnodigen','primary']],invited:[['resend','Uitnodiging opnieuw versturen',''],['revoke_invite','Uitnodiging intrekken','']],active:[['block','Tijdelijk blokkeren',''],['end','Deelname beëindigen','']],blocked:[['restore','Toegang herstellen','primary'],['end','Deelname beëindigen','']]}[p.status]||[]);
+ const fb=(S.fb||[]).filter(f=>p.organization_id&&f.organization_id===p.organization_id);
+ box.innerHTML=`<div class="card" style="padding:18px 20px;margin-top:14px"><div class="row" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><div><h3 style="margin:0">${esc(p.organization_name||p.company_name||p.email)}</h3><small>${esc(p.email)}${p.phone?' · '+esc(p.phone):''}${p.contact_name?' · '+esc(p.contact_name):''}</small></div><div>${chip(PST[p.status])}${p.status_reason?` <small>(${esc(p.status_reason)})</small>`:''}</div></div>
+ <div class="row" style="display:flex;flex-wrap:wrap;gap:18px;margin:12px 0;font-size:13px"><span>Uitgenodigd: <b>${p.invite_count||0}×</b>${p.last_invite_at?' · laatst '+fmtDT(p.last_invite_at):''}</span><span>E-mail bevestigd: <b>${p.email_confirmed?'ja':'nee'}</b></span><span>Laatst actief: <b>${fmtDT(p.last_seen_at||p.last_sign_in_at)}</b></span><span>Profiel: <b>${p.organization_id?(p.profile_pct||0)+'%':'nog niet aangemaakt'}</b></span><span>Documenten: <b>${p.documents||0}</b> · contracten: <b>${p.contracts||0}</b></span><span>Machtiging: ${p.mandate_status?chip(MANDATE[p.mandate_status]||[p.mandate_status,'c-grey']):'—'}</span></div>
+ ${(p.legal_missing||[]).length?`<p class="msg err">Nog niet geaccepteerd: ${esc(p.legal_missing.map(k=>LEGK[k]||k).join(', '))}. Tot dan heeft de deelnemer geen toegang tot de gegevens.</p>`:''}
+ ${p.internal_notes?`<div class="card" style="padding:10px 12px;background:#f7faf7;white-space:pre-wrap;font-size:13px"><b>Interne notities</b><br>${esc(p.internal_notes)}</div>`:''}
+ ${adm?`<div class="row" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="btn small" id="pedit">Gegevens bewerken</button>${acts.map(([a,l,c])=>`<button class="btn small ${c}" data-pact="${a}">${esc(l)}</button>`).join('')}${p.organization_id?`<button class="btn small" id="popenorg">Bedrijf openen</button>`:''}</div><div class="msg" id="pactmsg"></div>
+ ${S.mfa&&S.mfa.aal!=='aal2'?'<p class="hint">Uitnodigen, blokkeren en beëindigen vragen een sessie met tweede factor.</p>':''}`:(p.organization_id?`<p><button class="btn small" id="popenorg">Bedrijf openen</button></p>`:'')}
+ <h4 style="margin:16px 0 6px">Feedback van dit bedrijf</h4>${fbList(fb,false)}
+ <h4 style="margin:16px 0 6px">Geschiedenis</h4><ul class="timeline" id="pev" style="padding:0"><li>Laden…</li></ul></div>`;
+ if($('#pedit'))$('#pedit').onclick=()=>{partForm(p);window.scrollTo({top:0,behavior:'smooth'})};
+ if($('#popenorg'))$('#popenorg').onclick=()=>{S.tab='costs';S.costOrg=p.organization_id;S.costEdit=null;render()};
+ bindFb(box);
+ box.querySelectorAll('[data-pact]').forEach(b=>b.onclick=async()=>{const a=b.dataset.pact,m=$('#pactmsg');let reason='';
+  const who=p.organization_name||p.company_name||p.email;
+  if(a==='invite'||a==='resend'){if(!confirm(`Er wordt een echte e-mail met inloglink verstuurd naar ${p.email}. Doorgaan?`))return}
+  if(a==='revoke_invite'){reason=prompt('Reden voor intrekken (optioneel):')||'';if(!confirm(`Uitnodiging voor ${who} intrekken? De link werkt daarna niet meer.`))return}
+  if(a==='block'){reason=prompt(`Reden voor tijdelijk blokkeren van ${who} (verplicht):`)||'';if(reason.trim().length<3)return alert('Geef een reden.');}
+  if(a==='end'){reason=prompt(`Reden voor beëindigen van ${who} (verplicht). Gegevens blijven bewaard; inloggen kan niet meer:`)||'';if(reason.trim().length<3)return alert('Geef een reden.');if(!confirm('Deelname definitief beëindigen? Dit kan niet worden teruggedraaid vanuit dit scherm.'))return}
+  if(a==='restore'&&!confirm(`Toegang voor ${who} herstellen?`))return;
+  box.querySelectorAll('[data-pact]').forEach(x=>x.disabled=true);m.className='msg';m.textContent='Bezig…';
+  try{const r=await api.participantAction(p.id,a,reason);m.className='msg ok';m.textContent='Gelukt.'+(r&&r.sessions_revoked?` ${r.sessions_revoked} sessie(s) ingetrokken.`:'');await renderParticipants()}
+  catch(e){m.className='msg err';m.textContent=errText(e);box.querySelectorAll('[data-pact]').forEach(x=>x.disabled=false)}});
+ try{const ev=await api.participantEvents(p.id);const ul=$('#pev');if(ul)ul.innerHTML=(ev||[]).map(e=>`<li><span>${fmtDT(e.created_at)}${e.actor_id?' · '+esc(e.actor_id===S.user.id?'jij':staffEmail(e.actor_id)):''}</span>${esc(PEV[e.event]||e.event)}${e.to_status&&e.from_status&&e.from_status!==e.to_status?` (${esc((PST[e.from_status]||[e.from_status])[0])} → ${esc((PST[e.to_status]||[e.to_status])[0])})`:''}${e.note?' — '+esc(e.note):''}</li>`).join('')||'<li>Geen gebeurtenissen.</li>'}catch(_){const ul=$('#pev');if(ul)ul.innerHTML='<li>Niet beschikbaar.</li>'}
+}
+function legalAdmin(){const L=S.legal||[];const st={draft:['Concept','c-warn'],published:['Gepubliceerd','c-ok'],retired:['Vervangen','c-grey']};
+ return `<div class="card" style="padding:18px 20px;margin-top:14px"><h3 style="margin:0 0 6px">Pilotvoorwaarden, privacyverklaring en toestemmingen</h3>
+ <p class="hint">Een gepubliceerde versie wordt bij de eerstvolgende inlog aan elke deelnemer voorgelegd; zonder akkoord geen toegang. Publiceer alleen teksten die de eigenaar heeft goedgekeurd. Publiceren vraagt een sessie met tweede factor.</p>
+ ${L.length?`<table class="t"><thead><tr><th>Soort</th><th>Versie</th><th>Titel</th><th>Status</th><th></th></tr></thead><tbody>${L.map(d=>`<tr style="cursor:default"><td>${esc(LEGK[d.kind]||d.kind.replace(/^consent_/,'Toestemming: '))}</td><td>${esc(d.version)}</td><td>${esc(d.title)}</td><td>${chip(st[d.status])}${d.published_at?' <small>'+fmtDate(d.published_at)+'</small>':''}</td><td>${d.status==='draft'?`<button class="btn small" data-ledit="${esc(d.id)}">Bewerken</button> <button class="btn small primary" data-lpub="${esc(d.id)}">Publiceren</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="hint">Nog geen documenten. De poort bij inloggen is pas actief na publicatie.</p>'}
+ <details style="margin-top:10px" ${S.ledit?'open':''}><summary style="cursor:pointer;font-weight:600">Concept toevoegen of bewerken</summary><div class="form" style="text-align:left;margin-top:8px">
+ <div class="row" style="display:flex;flex-wrap:wrap;gap:8px"><select id="lkind"><option value="terms">Pilotvoorwaarden</option><option value="privacy">Privacyverklaring</option><option value="consent_contact">Toestemming: contact voor feedback</option><option value="consent_benchmark">Toestemming: geanonimiseerde benchmark</option></select><input id="lver" placeholder="Versie, bijv. 1.0" style="width:120px"><input id="ltitle" placeholder="Titel" style="flex:1;min-width:200px"></div>
+ <textarea id="lbody" placeholder="Tekst (lege regel = nieuwe alinea, # = kopje)" style="min-height:180px"></textarea>
+ <button class="btn primary" id="lsave">Concept opslaan</button><div class="msg" id="lmsg2"></div></div></details></div>`}
+function bindLegal(){
+ document.querySelectorAll('[data-ledit]').forEach(b=>b.onclick=()=>{const d=(S.legal||[]).find(x=>x.id===b.dataset.ledit);if(!d)return;S.ledit=d.id;drawParticipants();$('#lkind').value=d.kind;$('#lver').value=d.version;$('#ltitle').value=d.title;$('#lbody').value=d.body_md||'';$('#lbody').scrollIntoView({behavior:'smooth',block:'center'})});
+ document.querySelectorAll('[data-lpub]').forEach(b=>b.onclick=async()=>{const d=(S.legal||[]).find(x=>x.id===b.dataset.lpub);if(!d)return;
+  if(!confirm(`"${d.title}" versie ${d.version} publiceren?\n\nAlleen doen als de eigenaar deze tekst heeft goedgekeurd. Alle deelnemers moeten daarna eerst akkoord geven voordat ze verder kunnen.`))return;
+  b.disabled=true;try{await api.legalPublish(d.id);await renderParticipants()}catch(e){alert(errText(e));b.disabled=false}});
+ if($('#lsave'))$('#lsave').onclick=async()=>{const m=$('#lmsg2');m.className='msg';m.textContent='Bezig…';
+  try{const k=$('#lkind').value;await api.legalSave({kind:k,version:$('#lver').value.trim(),title:$('#ltitle').value.trim(),body:$('#lbody').value,required:k==='terms'||k==='privacy'});S.ledit=null;await renderParticipants()}catch(e){m.className='msg err';m.textContent=errText(e)}};
+}
+async function mfaAdminCard(){if(!S.mfa)return '';const on=!!S.mfa.required_global;
+ return `<div class="card" style="padding:14px 16px;margin-bottom:12px"><b>Tweede factor (MFA) voor medewerkers</b><p class="hint" style="margin:4px 0 8px">Status: ${on?chip(['Verplicht voor iedereen','c-ok']):chip(['Nog niet verplicht','c-warn'])} · jouw factor: ${S.mfa.has_factor?chip(['ingesteld','c-ok']):chip(['niet ingesteld','c-bad'])}. Medewerkers met een factor moeten die altijd gebruiken. Verplicht maken kan pas als alle actieve beheerders een factor hebben.</p>
+ ${S.mfa.has_factor?`<button class="btn small ${on?'':'primary'}" id="mfareq">${on?'Verplichting uitzetten':'Verplicht maken voor alle medewerkers'}</button>`:'<button class="btn small primary" id="mfaSetup2">Eerst je eigen factor instellen</button>'}<div class="msg" id="mfareqmsg"></div></div>`}
 
 function loginGate(msg){
  $('#who').innerHTML='';
