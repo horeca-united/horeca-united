@@ -487,6 +487,11 @@ begin
   if v_uid is null then raise exception 'Niet ingelogd'; end if;
   select * into p from public.huos_pilot_participants where user_id = v_uid;
   if p.id is not null and p.status = 'invited' then
+    -- Rij vergrendelen en opnieuw lezen: bij gelijktijdige tabbladen accepteert er precies één en zien de
+    -- andere daarna 'active' (in plaats van onterecht 'verlopen').
+    select * into p from public.huos_pilot_participants where id = p.id for update;
+  end if;
+  if p.id is not null and p.status = 'invited' then
     -- Ingelogd via een code/link naar het uitgenodigde adres = e-mailadres geverifieerd. Alleen accepteren als er
     -- een geldige open uitnodiging is; die wordt hierbij eenmalig verbruikt.
     update public.huos_pilot_invitations set used_at = now(), accepted_user = v_uid
@@ -670,6 +675,8 @@ create or replace function public.huos_invitation_create(p_participant uuid, p_a
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_id uuid; v_exp timestamptz := now() + interval '7 days';
 begin
+  -- Vergrendelen: twee gelijktijdige 'nieuwe link'-acties lopen na elkaar; de laatste link is de geldige.
+  perform 1 from public.huos_pilot_participants where id = p_participant for update;
   if not exists (select 1 from public.huos_pilot_participants where id = p_participant and status in ('draft','revoked','invited')) then
     raise exception 'Deze deelnemer kan nu niet worden uitgenodigd';
   end if;

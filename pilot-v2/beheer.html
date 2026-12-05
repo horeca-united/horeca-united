@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <title>HUOS Beheer — Horeca United</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link href="/vendor/fonts/fonts.css" rel="stylesheet">
 <style>
 :root{--dark:#12392b;--green:#317b55;--light:#e7f4e8;--cream:#f7f9f6;--text:#17382a;--muted:#6b8976;--border:#e2eae3;
 --display:'Fraunces',Georgia,serif;--body:'Inter',Arial,sans-serif;--mono:'IBM Plex Mono',monospace;
@@ -785,7 +784,7 @@ async function saveCost(){
 
 
 /* ---------- HUOS documentherkenning (gedeeld door klantomgeving en beheer; draait in de browser) ---------- */
-const DP_PDFJS='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+const DP_PDFJS='/vendor/pdfjs-4.10.38/';
 let dpPdfLib=null;
 async function dpLoadPdf(){if(dpPdfLib)return dpPdfLib;const m=await import(DP_PDFJS+'pdf.min.mjs');m.GlobalWorkerOptions.workerSrc=DP_PDFJS+'pdf.worker.min.mjs';return dpPdfLib=m}
 async function dpPdfLines(buf){
@@ -797,7 +796,7 @@ async function dpPdfLines(buf){
  return out}
 /* ---------- Excel (.xlsx) en CSV lezen: zelfde 'regels' als bij PDF, plus de ruwe tabel in .sheet ---------- */
 const DP_SHEET=/\.(xlsx|csv)$/i;
-const DP_XLSX_SRC='https://cdn.jsdelivr.net/npm/read-excel-file@9.3.17/bundle/read-excel-file.min.js',DP_XLSX_SRI='sha384-OyFN7Kw1vrKAcTBxT5pzfU7e7jpAaON8NWhJ/oS8VG2AqMs7ycowqOs+E5qtBXfq';
+const DP_XLSX_SRC='/vendor/read-excel-file-9.3.17.min.js',DP_XLSX_SRI='sha384-OyFN7Kw1vrKAcTBxT5pzfU7e7jpAaON8NWhJ/oS8VG2AqMs7ycowqOs+E5qtBXfq';
 let dpXlsxP=null;
 function dpLoadXlsx(){if(window.readXlsxFile)return Promise.resolve(window.readXlsxFile);return dpXlsxP||(dpXlsxP=new Promise((ok,no)=>{const s=document.createElement('script');s.src=DP_XLSX_SRC;s.integrity=DP_XLSX_SRI;s.crossOrigin='anonymous';s.onload=()=>window.readXlsxFile?ok(window.readXlsxFile):no(new Error('De Excel-lezer kon niet worden geladen.'));s.onerror=()=>{dpXlsxP=null;no(new Error('De Excel-lezer kon niet worden geladen.'))};document.head.appendChild(s)}))}
 function dpCsvRows(txt){txt=txt.replace(/^﻿/,'');const first=txt.split(/\r?\n/)[0]||'',d=(first.match(/;/g)||[]).length>(first.match(/,/g)||[]).length?';':(first.includes('\t')?'\t':',');const rows=[];let row=[],cur='',q=false;
@@ -1410,7 +1409,7 @@ function newUploadsBox(){const n=newUploads();if(!n.length)return '';const name=
 
 /* ---------- Factuur uitlezen (gratis, in de browser; bestand verlaat de computer niet) ---------- */
 const DOCCAT={invoice:'Inkoopfactuur',annual:'Jaarafrekening',contract:'Contract',overview:'Overzicht',other:'Overig',mandate:'Machtiging'};
-const PDFJS='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+const PDFJS='/vendor/pdfjs-4.10.38/';
 let pdfjsLib=null;
 async function loadPdfjs(){if(pdfjsLib)return pdfjsLib;const m=await import(PDFJS+'pdf.min.mjs');m.GlobalWorkerOptions.workerSrc=PDFJS+'pdf.worker.min.mjs';return pdfjsLib=m}
 async function pdfLines(buf){

@@ -1,0 +1,96 @@
+HUOS – testresultaten boekhouder-aanlevering en uitnodigingen (2026-12-05)
+
+== Lokale database (echte migraties, PostgreSQL 16, geen productiedata)
+-- Gelijktijdigheid uitnodigingen
+OK   C1: 8x gelijktijdig accepteren -> alle 8 actief, 1 acceptatie gelogd, uitnodiging 1x verbruikt
+OK   C2: 2 accounts tegelijk koppelen -> precies 1 lukt
+OK   C3: 5x tegelijk code aanvragen -> 1 code verstuurd, 4x wachten, teller 1
+OK   C4: 2x tegelijk nieuwe link -> beide verwerkt na elkaar, precies 1 open link, oude ingetrokken
+OK   C5: intrekken + accepteren tegelijk -> consistente eindstand (revoked)
+OK   C6: verlopen link -> geen acceptatie, geen toegang
+OK   C7: code verstuurd maar niet ingevoerd -> uitnodiging blijft open en bruikbaar
+OK   C8: ingetrokken uitnodiging + geldig JWT -> geblokkeerd, niet actief
+OK   C9: account van deelnemer A kan niet aan deelnemer B worden gekoppeld
+OK   C10: nieuwe deelnemer met ander adres wordt niet aan bestaande organisatie gekoppeld
+10/10
+
+-- Boekhouder-aanlevering
+OK   D1: ondernemer past eigen factuurgegevens aan
+OK   D2: andere ondernemer past document A niet aan -> Geen rechten
+OK   D3: anoniem geen toegang -> permission denied for function huos_doc_meta_set
+OK   D4: btw hoger dan totaal geweigerd -> Het btw-bedrag kan niet hoger zijn dan het totaalbedrag
+OK   D5: onmogelijke factuurdatum geweigerd -> Controleer de factuurdatum
+OK   D6: automatische herkenning overschrijft invoer ondernemer niet
+OK   D7: machtiging kan niet worden aangepast -> Dit document kan niet worden aangepast
+OK   D8: documentdatum volgt factuurdatum
+OK   D9: overzicht toont 6 eigen documenten (machtiging niet)
+OK   D10: filter leverancier + periode
+OK   D11: paginering (2 per pagina, totaal 6)
+OK   D12: overzicht van andere onderneming geweigerd -> Geen rechten
+OK   D13: lijst leveranciers alleen eigen
+OK   D14: document van andere onderneming in aanlevering geweigerd -> Een of meer documenten horen niet bij deze onderneming
+OK   D15: machtiging kan niet mee in aanlevering -> Een of meer documenten horen niet bij deze onderneming
+OK   D16: aanleveren voor andere onderneming geweigerd -> Geen rechten
+OK   D17: ongeldig e-mailadres ontvanger -> Het e-mailadres van de ontvanger lijkt niet geldig
+OK   D18: export aangemaakt, documenten nog NIET aangeleverd
+OK   D19: zelfde documenten nogmaals exporteren -> waarschuwing (al geëxporteerd)
+OK   D20: na "verzonden" -> aangeleverd, teller 1, datum vastgelegd
+OK   D21: onbedoeld dubbel aanleveren tegengehouden (3 al aangeleverd)
+OK   D22: bewust opnieuw versturen kan (gemarkeerd als herhaling)
+OK   D23: na tweede verzending teller 2 en eerdere aanlevering bewaard
+OK   D24: verzending terugdraaien (annuleren) -> teller terug naar 1, document 4 weer open
+OK   D25: bevestigde aanlevering kan niet terug naar verzonden -> Deze stap kan niet vanuit de huidige status
+OK   D26: andere ondernemer kan status niet wijzigen -> Aanlevering niet gevonden
+OK   D27: andere ondernemer ziet aanleveringen/regels/log van A niet
+OK   D28: eigenaar ziet eigen historie
+OK   D29: bestanden van aanlevering alleen eigen paden
+OK   D30: andere ondernemer krijgt bestandslijst niet -> Aanlevering niet gevonden
+OK   D31: auditlog/aanleveringen niet rechtstreeks te wijzigen: insert -> permission denied for table huos_document_events
+OK   D31: auditlog/aanleveringen niet rechtstreeks te wijzigen: update -> permission denied for table huos_document_events
+OK   D31: auditlog/aanleveringen niet rechtstreeks te wijzigen: delete -> permission denied for table huos_document_events
+OK   D31: auditlog/aanleveringen niet rechtstreeks te wijzigen: update -> permission denied for table huos_document_deliveries
+OK   D31: auditlog/aanleveringen niet rechtstreeks te wijzigen: insert -> permission denied for table huos_document_delivery_items
+OK   D32: selectie alleen nog niet aangeleverd (3 van 6)
+OK   D33: dashboard per kwartaal klopt (K1: 3 ontvangen, 3 aangeleverd, 100%)
+OK   D34: boekjaar volgt start in juli (2025/26)
+OK   D35: totaalbedragen en btw opgeteld
+OK   D36: mogelijke dubbele factuur gesignaleerd (zelfde leverancier + nummer)
+OK   D37: meer dan 2000 documenten per aanlevering geweigerd -> Maximaal 2000 documenten per aanlevering; maak een kleinere selectie
+OK   D38: beheerder ziet overzicht en historie van A (alleen lezen)
+OK   D39: beheerder kan geen aanlevering namens klant maken -> Geen rechten
+OK   D40: medewerker zonder toegang tot A geweigerd -> Geen rechten
+OK   D41: medewerker ziet geen aanleveringen van A
+OK   D42: geblokkeerd account: overzicht -> Geen rechten
+OK   D42: geblokkeerd account: aanleveren -> Geen rechten
+OK   D42: geblokkeerd account: status -> Aanlevering niet gevonden
+OK   D42: geblokkeerd account: metadata -> Geen rechten
+OK   D42: geblokkeerd account: leverancier (bestaande RPC) -> Geen rechten
+OK   D43: geblokkeerd account ziet geen aanleveringen
+OK   D44: dubbelklik op aanleveren -> 1 aanlevering, 1 waarschuwing
+52/52
+
+-- Prestaties lokaal (1.803.636 documenten, work_mem 2 MB zoals productie)
+Database: 1.803.636 documenten van 1.000 ondernemers; ondernemer P0 heeft 5.400 documenten (3 jaar)
+Overzicht eerste pagina (50, alle jaren)                           18.0 ms  (50 rijen)
+Overzicht pagina 50 (offset 2.450)                                 18.5 ms  (50 rijen)
+Overzicht boekjaar 2026 + leverancier + facturen                   16.0 ms  (50 rijen)
+Overzicht kwartaal, alleen nog aan te leveren                      15.1 ms  (50 rijen)
+Zoeken op factuurnummer                                             9.9 ms  (11 rijen)
+Dashboard per maand (3 jaar)                                        6.2 ms  (36 rijen)
+Dashboard per kwartaal                                              5.8 ms  (12 rijen)
+Dashboard per boekjaar                                              5.8 ms  (3 rijen)
+Leverancierslijst                                                   3.4 ms  (6 rijen)
+Selecteer alles nog niet aangeleverd (max 2.000)                    4.0 ms  (1 rijen)
+Aanlevering maken met 2.000 documenten                            106.1 ms
+Markeren als verzonden (2.000 documenten bijwerken)                50.6 ms
+Dashboard per maand na aanlevering                                  6.1 ms  (36 rijen)
+Aanleverhistorie                                                    0.7 ms  (3 rijen)
+Bestandslijst van aanlevering (2.000)                               8.9 ms  (1400 rijen)
+
+== Productiedatabase (proefrun, volledig teruggedraaid en gecontroleerd)
+Aanlevering op echte rijen: 22 OK, 3 testfouten (test gebruikte een lokale variabele in een dynamische expressie; uitkomst indirect bevestigd: dashboard telde 3 aangeleverd). Zelfde controles lokaal 52/52.
+Prestaties productie (93.600 documenten in transactie): overzicht 18-27 ms (eerste koude aanroep 93 ms), dashboard maand 27 ms, boekjaar 7 ms, selecteer 2.000: 15 ms, aanlevering 2.000 docs maken 375 ms, als verzonden markeren 190 ms.
+Eerste versie van het overzicht kostte 400-480 ms in productie (sorteren van volledige rijen in 2 MB werkgeheugen); herschreven naar smalle sortering.
+
+== Browser (Playwright, gesimuleerde backend)
+Boekhouder-scherm 32/32, klantomgeving 34/34, beheer 32/32, afgedwongen CSP zonder externe domeinen: 0 schendingen.
