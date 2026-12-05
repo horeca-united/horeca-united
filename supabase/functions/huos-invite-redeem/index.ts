@@ -145,6 +145,11 @@ Deno.serve(async (req) => {
     if (bd.error) throw Error("bind " + bd.error.code);
     // Korte code/link via de normale Supabase-mail (eigen SMTP). Geen nieuw account mogelijk.
     const otp = await db.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: APP_URL } });
+    // Systeemstatus: uitkomst van een echte verzending (geen adres, alleen statuscode). Mag de flow nooit breken.
+    try {
+      await db.rpc("huos_ops_heartbeat", { p_component: "email", p_ok: !otp.error,
+        p_detail: otp.error ? "inlogcode niet verstuurd (status " + (otp.error.status ?? "?") + ")" : null });
+    } catch { /* status is best-effort */ }
     if (otp.error) throw Error("otp " + (otp.error.status ?? ""));
     return reply(200, { ok: true, sent: true }, origin);
   } catch (e) {

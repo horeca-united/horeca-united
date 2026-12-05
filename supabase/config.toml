@@ -28,3 +28,6 @@ verify_jwt = true
 
 [functions.send-contract-reminders]
 verify_jwt = true
+
+[functions.huos-ops-backup-export]
+verify_jwt = false   # alleen het eigen back-uptoken (HUOS_BACKUP_TOKEN, ≥40 tekens); zonder token staat de functie uit

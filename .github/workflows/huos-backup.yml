@@ -1,0 +1,39 @@
+# HUOS – nachtelijke versleutelde back-up (database + originele bestanden) naar een aparte opslag.
+# Werkt pas na de handmatige stappen in docs/ops/back-up-en-herstel.md (secrets, leesrol, age-sleutel, opslag).
+# Geplande workflows draaien alleen vanaf de standaardbranch; samenvoegen naar main vraagt akkoord van de eigenaar.
+# Mislukt de back-up, dan faalt deze workflow en mailt GitHub de eigenaar; Beheer › Systeemstatus toont 'storing'.
+name: HUOS back-up
+on:
+  schedule: [{ cron: "17 2 * * *" }]   # 02:17 UTC elke nacht
+  workflow_dispatch: {}
+permissions: { contents: read }
+concurrency: { group: huos-backup, cancel-in-progress: false }
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: huos-backup            # secrets alleen in deze omgeving; optioneel met goedkeuring
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hulpmiddelen (PostgreSQL 17-client, age, rclone)
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-17 age rclone
+      - name: rclone-doel instellen (STRATO HiDrive, versleutelde verbinding)
+        env: { RCLONE_CONF: "${{ secrets.HUOS_RCLONE_CONF }}" }
+        run: install -m 600 /dev/null ~/.rclone.conf && printf '%s' "$RCLONE_CONF" > ~/.rclone.conf
+      - name: Back-up
+        env:
+          RCLONE_CONFIG: /home/runner/.rclone.conf
+          PATH_PG: /usr/lib/postgresql/17/bin
+          HUOS_BACKUP_DB_URL: ${{ secrets.HUOS_BACKUP_DB_URL }}
+          HUOS_BACKUP_AGE_RECIPIENT: ${{ secrets.HUOS_BACKUP_AGE_RECIPIENT }}
+          HUOS_BACKUP_REMOTE: ${{ secrets.HUOS_BACKUP_REMOTE }}
+          HUOS_BACKUP_EXPORT_URL: ${{ secrets.HUOS_BACKUP_EXPORT_URL }}
+          HUOS_BACKUP_TOKEN: ${{ secrets.HUOS_BACKUP_TOKEN }}
+        run: PATH="$PATH_PG:$PATH" python3 scripts/ops/backup.py
+      - name: Opruimen
+        if: always()
+        run: rm -f ~/.rclone.conf

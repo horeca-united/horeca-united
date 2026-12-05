@@ -143,6 +143,8 @@ function liveApi(){
   async myRole(){return ok(await client.rpc('huos_staff_role'))},
   async mfaStatus(){const r=await client.rpc('huos_staff_mfa_status');if(r.error){if(/PGRST202|42883|Could not find/i.test((r.error.code||'')+' '+(r.error.message||'')))return null;throw r.error}return r.data},
   async mfaSetRequired(v){return ok(await client.rpc('huos_staff_mfa_set_required',{p_required:!!v}))},
+  async systemStatus(){return ok(await client.rpc('huos_system_status'))},
+  async opsResolve(id){return ok(await client.rpc('huos_ops_resolve',{p_id:id}))},
   async mfaFactors(){const {data,error}=await client.auth.mfa.listFactors();if(error)throw error;return data},
   async mfaEnroll(){const f=await this.mfaFactors();for(const x of (f.all||[]).filter(x=>x.status!=='verified')){await client.auth.mfa.unenroll({factorId:x.id}).catch(()=>{})}
    const {data,error}=await client.auth.mfa.enroll({factorType:'totp',friendlyName:'HUOS beheer '+new Date().toISOString().slice(0,16)});if(error)throw error;return data},
@@ -247,7 +249,7 @@ function demoApi(){
  const demoOnly=async()=>{throw new Error('Demo: in de demoversie wordt niets opgeslagen.')};
  return {
   async session(){return {id:me,email:'hui@horecaunited.nl'}},
-  async mfaStatus(){return {is_staff:true,required_global:false,has_factor:false,aal:'aal1',ok:true}},mfaSetRequired:demoOnly,async mfaFactors(){return {all:[],totp:[]}},mfaEnroll:demoOnly,mfaVerify:demoOnly,
+  async mfaStatus(){return {is_staff:true,required_global:false,has_factor:false,aal:'aal1',ok:true}},async systemStatus(){const t=new Date().toISOString();return {checked_at:t,items:[{component:'database',label:'Database',status:'actief',detail:'Bereikbaar (controle nu uitgevoerd)',checked_at:t},{component:'storage',label:'Documentopslag',status:'niet gecontroleerd',detail:'Nog niet gecontroleerd',checked_at:null},{component:'backup',label:'Laatste back-up database',status:'waarschuwing',detail:'Laatste geslaagde back-up ouder dan 26 uur',checked_at:t},{component:'uploads',label:'Mislukte uploads',status:'storing',detail:'6 in de laatste 24 uur (gemeld door de browser)',checked_at:t}],events:[{id:1,source:'upload',severity:'error',code:'upload_failed',message:'Upload mislukt (netwerk)',occurrences:6,created_at:t,last_seen_at:t}]}},opsResolve:demoOnly,mfaSetRequired:demoOnly,async mfaFactors(){return {all:[],totp:[]}},mfaEnroll:demoOnly,mfaVerify:demoOnly,
   async participants(){return DEMO_PARTS},participantSave:demoOnly,async invitations(){return [{id:'i2',created_at:'2026-12-03T09:00:00Z',expires_at:'2026-12-10T09:00:00Z',verification_count:0},{id:'i1',created_at:'2026-12-01T09:00:00Z',expires_at:'2026-12-08T09:00:00Z',revoked_at:'2026-12-03T09:00:00Z',revoked_reason:'replaced',verification_count:1,verification_sent_at:'2026-12-02T10:00:00Z'}]},async participantEvents(){return [{event:'invite',from_status:'draft',to_status:'invited',created_at:'2026-12-01T10:00:00Z'},{event:'created',to_status:'draft',created_at:'2026-11-30T09:00:00Z'}]},participantAction:demoOnly,
   async feedback(){return [{id:'f1',organization_id:'o-demo-1',category:'idee',page:'documents',message:'Kan ik ook een export naar Excel krijgen?',status:'new',created_at:'2026-12-03T12:00:00Z'}]},feedbackSet:demoOnly,
   async legalDocs(){return [{id:'l1',kind:'terms',version:'0.1',title:'Pilotvoorwaarden HUOS',status:'draft',required:true,created_at:'2026-12-05T08:00:00Z',body_md:'Concepttekst'},{id:'l2',kind:'privacy',version:'0.1',title:'Privacyverklaring HUOS-pilot',status:'draft',required:true,created_at:'2026-12-05T08:00:00Z',body_md:'Concepttekst'}]},legalSave:demoOnly,legalPublish:demoOnly,
@@ -298,6 +300,7 @@ async function boot(){
   const [leads,trans]=await Promise.all([api.leads(),api.transitions()]);
   S.leads=leads||[];S.transitions=trans||[];
   if(S.role==='admin'){try{S.staff=await api.staffList()||[]}catch(e){S.staff=[]}}
+  if(S.role==='admin'){try{const ss=await api.systemStatus();S.sysBad=(ss.items||[]).filter(i=>i.status==='storing').length}catch(_){S.sysBad=0}}
   render();
  }catch(e){gate('Er ging iets mis',errText(e),false)}
 }
@@ -312,10 +315,10 @@ function renderWho(){
 function render(){
  const nNew=newUploads().length;
  const nReq=(S.requests||[]).filter(r=>r.status==='new').length;
- const tabs=[['leads','Leads'+((S.beerAlerts||[]).length?` <span class="badge">${S.beerAlerts.length} bierscan</span>`:'')],['mand','Machtigingen'+(S.mandTodo?` <span class="badge">${S.mandTodo} actie</span>`:'')],['costs','Kosten'+(nNew?` <span class="badge">${nNew} nieuw</span>`:'')],['requests','Aanvragen'+(nReq?` <span class="badge">${nReq} nieuw</span>`:'')],['part','Pilotdeelnemers'+(S.fbNew?` <span class="badge">${S.fbNew} feedback</span>`:'')]].concat(S.role==='admin'?[['staff','Medewerkers'],['log','Logboek']]:[]);
+ const tabs=[['leads','Leads'+((S.beerAlerts||[]).length?` <span class="badge">${S.beerAlerts.length} bierscan</span>`:'')],['mand','Machtigingen'+(S.mandTodo?` <span class="badge">${S.mandTodo} actie</span>`:'')],['costs','Kosten'+(nNew?` <span class="badge">${nNew} nieuw</span>`:'')],['requests','Aanvragen'+(nReq?` <span class="badge">${nReq} nieuw</span>`:'')],['part','Pilotdeelnemers'+(S.fbNew?` <span class="badge">${S.fbNew} feedback</span>`:'')]].concat(S.role==='admin'?[['staff','Medewerkers'],['log','Logboek'],['sys','Systeemstatus'+(S.sysBad?` <span class="badge">${S.sysBad}</span>`:'')]]:[]);
  $('#app').innerHTML=`<div class="tabs">${tabs.map(([k,v])=>`<button class="tab ${S.tab===k?'on':''}" data-tab="${k}">${v}</button>`).join('')}</div><div id="view"></div>`;
  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;S.sel=null;render()});
- if(S.tab==='leads')renderLeads();else if(S.tab==='mand')renderMandates();else if(S.tab==='costs')renderCosts();else if(S.tab==='requests')renderRequests();else if(S.tab==='staff')renderStaff();else if(S.tab==='part')renderParticipants();else renderLog();
+ if(S.tab==='leads')renderLeads();else if(S.tab==='mand')renderMandates();else if(S.tab==='costs')renderCosts();else if(S.tab==='requests')renderRequests();else if(S.tab==='staff')renderStaff();else if(S.tab==='part')renderParticipants();else if(S.tab==='sys')renderSystem();else renderLog();
 }
 
 /* ---------- Leads ---------- */
@@ -1629,6 +1632,25 @@ async function renderStaff(){
 function staffEmail(uid){const s=S.staff.find(x=>x.user_id===uid);return s?s.email:(uid?uid.slice(0,8)+'…':'—')}
 
 /* ---------- Logboek ---------- */
+/* ---------- Systeemstatus (alleen beheerders, met MFA) ---------- */
+const SYS_ST={'actief':['Actief','c-ok'],'waarschuwing':['Waarschuwing','c-warn'],'storing':['Storing','c-bad'],'niet gecontroleerd':['Niet gecontroleerd','c-grey']};
+const SYS_SRC={browser:'Browser',upload:'Upload',export:'Export',invite:'Uitnodiging',email:'E-mail',mandate:'Machtiging',backup:'Back-up',job:'Achtergrond',healthcheck:'Controle',other:'Overig'};
+async function renderSystem(){
+ const v=$('#view');v.innerHTML='<p class="hint">Status controleren…</p>';
+ let s;try{s=await api.systemStatus()}catch(e){v.innerHTML=`<div class="card"><h1>Systeemstatus</h1><p class="msg err">Status kon niet worden opgehaald: ${esc(errText(e))}. Dit betekent niet dat alles in orde is.</p></div>`;return}
+ const items=s.items||[],ev=s.events||[];
+ S.sysBad=items.filter(i=>i.status==='storing').length;
+ const order={'storing':0,'waarschuwing':1,'niet gecontroleerd':2,'actief':3};
+ v.innerHTML=`<h1>Systeemstatus</h1><p class="sub">Elke status is gebaseerd op een echte controle. Zonder recente controle staat er <b>Niet gecontroleerd</b> — nooit automatisch groen. Opgehaald ${esc(fmtDT(s.checked_at))}. <button class="btn small" id="sysre">Opnieuw controleren</button></p>
+ <div class="card" style="overflow:auto"><table><thead><tr><th>Onderdeel</th><th>Status</th><th>Toelichting</th><th class="hide-m">Laatste controle</th></tr></thead><tbody>
+ ${items.slice().sort((a,b)=>(order[a.status]??9)-(order[b.status]??9)).map(i=>`<tr style="cursor:default"><td>${esc(i.label)}</td><td>${chip(SYS_ST[i.status]||[i.status,'c-grey'])}</td><td>${esc(i.detail||'')}</td><td class="hide-m">${i.checked_at?esc(fmtDT(i.checked_at)):'—'}</td></tr>`).join('')}
+ </tbody></table></div>
+ <h2>Openstaande technische meldingen</h2><p class="sub">Meldingen zijn opgeschoond: geen e-mailadressen, tokens, nummers of documentinhoud. Ze worden na 30 dagen automatisch verwijderd.</p>
+ ${ev.length?`<div class="card" style="overflow:auto"><table><thead><tr><th>Laatst</th><th>Bron</th><th>Ernst</th><th>Melding</th><th>Aantal</th><th></th></tr></thead><tbody>${ev.map(e=>`<tr style="cursor:default"><td>${esc(fmtDT(e.last_seen_at))}</td><td>${esc(SYS_SRC[e.source]||e.source)}</td><td>${chip(e.severity==='critical'?['Kritiek','c-bad']:e.severity==='error'?['Fout','c-warn']:['Let op','c-grey'])}</td><td><code>${esc(e.code)}</code> ${esc(e.message||'')}</td><td>${e.occurrences}</td><td><button class="btn small" data-res="${e.id}">Opgelost</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="hint">Geen openstaande meldingen.</p>'}
+ <p class="msg" id="sysmsg"></p>`;
+ $('#sysre').onclick=()=>renderSystem();
+ v.querySelectorAll('[data-res]').forEach(b=>b.onclick=async()=>{try{await api.opsResolve(+b.dataset.res);renderSystem()}catch(e){const m=$('#sysmsg');m.className='msg err';m.textContent=errText(e)}});
+}
 async function renderLog(){
  $('#view').innerHTML='<p class="hint">Laden…</p>';
  try{const evs=await api.allEvents();const name=id=>(S.leads.find(l=>l.lead_id===id)||{}).company_name||'—';

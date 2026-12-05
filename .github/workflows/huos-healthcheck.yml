@@ -1,0 +1,23 @@
+# HUOS – controle van buitenaf, elk uur. Faalt bij een storing; GitHub mailt dan de eigenaar
+# (Settings › Notifications › Actions: 'Only notify for failed workflows'). Geen extra dienst nodig.
+# Geplande workflows draaien alleen vanaf de standaardbranch (main) – samenvoegen vraagt akkoord.
+name: HUOS controle
+on:
+  schedule: [{ cron: "23 * * * *" }]
+  workflow_dispatch: {}
+permissions: { contents: read }
+concurrency: { group: huos-healthcheck, cancel-in-progress: true }
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: huos-backup
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -qq postgresql-client >/dev/null
+      - name: Controle
+        env:
+          HUOS_SUPABASE_URL: https://yyvzqnjumnpotawnrvfw.supabase.co
+          HUOS_SUPABASE_ANON_KEY: ${{ secrets.HUOS_SUPABASE_ANON_KEY }}
+          HUOS_BACKUP_DB_URL: ${{ secrets.HUOS_BACKUP_DB_URL }}
+        run: python3 scripts/ops/healthcheck.py
